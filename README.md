@@ -17,7 +17,6 @@ dispatch.py → 本地 DSH 飞书插件新会话
    ▼
 DSH Agent（按 SKILL.md）：xbot-cli 取证 → 最小修复 → 原入参验收 → 发布
    │
-   ├─ 需要人工确认时 → 飞书授权卡片 → authorize.py → 同一会话继续修
    ▼
 notify.py → 飞书最终通报 → watch.py --done → 处理下一条
 ```
