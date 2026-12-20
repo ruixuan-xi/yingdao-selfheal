@@ -20,3 +20,7 @@ __pycache__/
 exports/
 screenshots/
 _archive/
+
+# 截图工具临时落盘到工作区根目录的屏幕截图（可能含屏幕上的私密内容）
+屏幕截图_*.png
+桌面截图_*.png
