@@ -1,0 +1,396 @@
+diff --git a/client.js b/client.js
+index fea214f..734eee0 100644
+--- a/client.js
++++ b/client.js
+@@ -10,7 +10,7 @@ window.__ModuleLoader__.load({
+ 		Object.defineProperty(exports, Symbol.toStringTag, { value: "Module" });
+ 		let react = require("react");
+ 
+-		const CTL = "http://127.0.0.1:43120/api/dsh/_gw";
++		const CTL = (typeof window !== "undefined" && window.location && window.location.origin ? window.location.origin : "") + "/api/dsh/_gw";
+ 
+ 		let cachedToken = null;
+ 
+@@ -192,7 +192,7 @@ window.__ModuleLoader__.load({
+ 					saveBtn,
+ 				])),
+ 				row(react.createElement("div", { style: { fontSize: "12px", color: "rgba(150,150,160,0.8)", lineHeight: "1.6" } },
+-					"\u63a5\u53e3\u5730\u5740: http://127.0.0.1:43120/api/dsh\n\u542f\u7528\u540e\u4e1a\u52a1\u7cfb\u7edf\u53ef\u8c03\u7528 POST /task\u3001GET /sessions \u7b49\u3002\u7528\u6237 Key \u901a\u8fc7 POST /api/dsh/users \u7b7e\u53d1\u3002")),
++					"\u63a5\u53e3\u5730\u5740: /api/dsh\uff08\u540c\u6e90\uff0c\u8ddf\u968f\u5f53\u524d DSH \u7aef\u53e3\uff09\n\u542f\u7528\u540e\u4e1a\u52a1\u7cfb\u7edf\u53ef\u8c03\u7528 POST /task\u3001GET /sessions \u7b49\u3002\u7528\u6237 Key \u901a\u8fc7 POST /api/dsh/users \u7b7e\u53d1\u3002")),
+ 			]);
+ 		}
+ 
+diff --git a/host.js b/host.js
+index 5b84517..0d38f59 100644
+--- a/host.js
++++ b/host.js
+@@ -23,6 +23,14 @@ const CTL_PREFIX = '/api/dsh/_gw'
+ const BIZ_PREFIX = '/api/dsh'
+ const STATE_DIR = '.dsh-api'
+ 
++// DSH 的 webServer 对路由默认要求会话登录（auth 缺省 = 'required'）。
++// 这里只放行“携带网关凭证”的请求，凭证本身仍由插件校验；
++// 不带 x-api-key / Authorization 的匿名请求继续被 DSH 挡在 401。
++const credentialGate = (request) => {
++  const headers = (request && request.headers) || {}
++  return headers['x-api-key'] || headers.authorization ? 'anonymous' : 'required'
++}
++
+ let adminToken = 'dsh-admin-2024'
+ let bizEnabled = false
+ let bizDisposer = null
+@@ -120,8 +128,10 @@ function memSessionId(u, w) { return 'mem-' + u + '-' + w }
+ 
+ function donorModel(agents) {
+   if (!agents) return { options: {}, presetId: undefined }
+-  const roots = agents.roots()
+-  const donor = roots.length > 0 ? roots[0] : (agents.list().length > 0 ? agents.list()[0] : undefined)
++  // 该版本 agents 服务没有 roots()；存在才用，否则退回 list() 取第一个活着的 Agent 作为模板。
++  const roots = typeof agents.roots === 'function' ? agents.roots() : []
++  const all = typeof agents.list === 'function' ? agents.list() : []
++  const donor = roots.length > 0 ? roots[0] : (all.length > 0 ? all[0] : undefined)
+   if (!donor) return { options: {}, presetId: undefined }
+   const o = donor.options || {}
+   const options = {}
+@@ -303,6 +313,121 @@ async function ensureUserSession(ctx, workspace, userId, requestedOptions) {
+   sessions.set(key, handle.agent); await attachToNative(ctx, workspace, sid); return handle.agent
+ }
+ 
++// 在工作区里建一个全新会话并返回它的 id。DSH 没有暴露这条路径的 HTTP 接口，但
++// sessionController.create 正是界面「新建会话」走的那条：以 workspace.path 为 cwd
++// 并调用 attachSession，所以新会话会出现在侧边栏该工作区下面。
++// 何时新建、之后哪些任务送进这个 id，由调用方决定；网关只提供原语。
++async function createSessionForWorkspace(ctx, workspace, agentPreset) {
++  const controller = ctx.get('sessionController')
++  if (!controller || typeof controller.create !== 'function') {
++    throw httpError(503, 'sessionController unavailable; cannot create a session')
++  }
++  if (!workspace.nativeId) throw httpError(409, 'workspace has no native id; recreate the workspace')
++  const request = { workspaceId: workspace.nativeId }
++  if (typeof agentPreset === 'string' && agentPreset) request.agentPreset = agentPreset
++  const created = await controller.create(request)
++  const sid = created && created.sessionId
++  if (typeof sid !== 'string' || sid === '') throw httpError(500, 'session creation returned no id')
++  return sid
++}
++
++// 把一个已存在的会话接回来：live 的 agent 直接复用，否则从磁盘 resume。
++async function resolveSessionAgent(ctx, sessionId) {
++  const agents = ctx.get('agents')
++  if (!agents) throw httpError(503, 'agents service unavailable')
++  const live = typeof agents.get === 'function' ? agents.get(sessionId) : undefined
++  if (live) return live
++  try {
++    const handle = await agents.resume({ resumeSessionId: sessionId })
++    return handle.agent
++  } catch {
++    throw httpError(404, 'session not found: ' + sessionId)
++  }
++}
++
++// 路径比较用：统一分隔符、去掉尾部斜杠、忽略盘符大小写。
++function normPath(p) {
++  return String(p || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
++}
++
++// 把「cwd 本来就在这个工作区、却没被登记进它的 sessionIds」的会话挂回去。
++// 这些会话正是 GUI 里掉到「未分组」的那些；只用工作区路径匹配，不跨目录乱挂。
++async function attachSessionsToWorkspace(ctx, workspace, onlyId) {
++  const registry = ctx.get('workspaceRegistry')
++  if (!registry || typeof registry.get !== 'function') throw httpError(503, 'workspaceRegistry unavailable')
++  if (!workspace.nativeId) throw httpError(409, 'workspace has no native id; recreate it')
++  const entity = registry.get(workspace.nativeId)
++  if (!entity) throw httpError(409, 'workspace entity not found in the registry')
++  if (typeof entity.attachSession !== 'function') throw httpError(503, 'attachSession unavailable on this DSH version')
++
++  const target = normPath(entity.path || workspace.path)
++  const existing = new Set(Array.isArray(entity.sessionIds) ? entity.sessionIds : [])
++  let candidates
++  if (typeof onlyId === 'string' && onlyId) {
++    candidates = [onlyId]
++  } else {
++    const query = ctx.get('sessionQuery')
++    if (!query || typeof query.listSessions !== 'function') throw httpError(503, 'sessionQuery unavailable')
++    const records = await query.listSessions()
++    candidates = records
++      .filter((r) => r && r.header && normPath(r.header.cwd) === target)
++      .map((r) => r.header.id)
++  }
++
++  const attached = []
++  const repaired = []
++  const skipped = []
++  for (const sid of candidates) {
++    if (existing.has(sid)) { skipped.push({ sessionId: sid, reason: 'already attached' }); continue }
++    try {
++      await entity.attachSession(sid)
++      existing.add(sid)
++      attached.push(sid)
++      continue
++    } catch (err) {
++      // 老会话的 cwd 可能是正斜杠（当年网关没归一化），attachSession 要求严格相等。
++      // 用受支持的 workingDirectory.set 把它的工作目录改成工作区的规范路径，再挂一次。
++      try {
++        await repairWorkingDirectory(ctx, sid, entity.path || workspace.path)
++        await entity.attachSession(sid)
++        existing.add(sid)
++        repaired.push(sid)
++      } catch (err2) {
++        skipped.push({ sessionId: sid, reason: err2 && err2.message ? err2.message : String(err2) })
++      }
++    }
++  }
++  return { workspaceId: workspace.id, path: workspace.path, attached, repaired, skipped }
++}
++
++// 把一条会话的工作目录改成给定路径：resume 出 agent 后调用 workingDirectory.set。
++async function repairWorkingDirectory(ctx, sessionId, path) {
++  const agents = ctx.get('agents')
++  const wd = ctx.get('workingDirectory')
++  if (!agents || typeof agents.resume !== 'function') throw httpError(503, 'agents service unavailable')
++  if (!wd || typeof wd.set !== 'function') throw httpError(503, 'workingDirectory.set unavailable')
++  let agent = typeof agents.get === 'function' ? agents.get(sessionId) : undefined
++  if (!agent) {
++    const handle = await agents.resume({ resumeSessionId: sessionId })
++    agent = handle.agent
++  }
++  await wd.set(agent, path)
++}
++
++// 把一条会话从工作区的记账里摘掉（会话本身保留，会回到「未分组」）。
++async function detachSessionFromWorkspace(ctx, workspace, sessionId) {
++  const registry = ctx.get('workspaceRegistry')
++  if (!registry || typeof registry.get !== 'function') throw httpError(503, 'workspaceRegistry unavailable')
++  if (!workspace.nativeId) throw httpError(409, 'workspace has no native id; recreate it')
++  const entity = registry.get(workspace.nativeId)
++  if (!entity) throw httpError(409, 'workspace entity not found in the registry')
++  if (typeof entity.detachSession !== 'function') throw httpError(503, 'detachSession unavailable on this DSH version')
++  const ids = Array.isArray(entity.sessionIds) ? entity.sessionIds : []
++  if (!ids.includes(sessionId)) return { workspaceId: workspace.id, sessionId, detached: false, reason: 'not a member' }
++  await entity.detachSession(sessionId)
++  return { workspaceId: workspace.id, sessionId, detached: true }
++}
++
+ async function sessionLastSeq(ctx, sessionId) {
+   const sessionQuery = ctx.get('sessionQuery')
+   if (!sessionQuery) return 0
+@@ -320,7 +445,10 @@ async function submitTask(ctx, userId, workspaceId, args) {
+   if (!prompt) throw httpError(400, 'prompt is required')
+   const requested = buildAgentOptions(args)
+   await ensureHost(ctx, workspace)
+-  const agent = await ensureUserSession(ctx, workspace, userId, requested)
++  const explicitSid = typeof args.sessionId === 'string' && args.sessionId.trim() ? args.sessionId.trim() : null
++  const agent = explicitSid
++    ? await resolveSessionAgent(ctx, explicitSid)
++    : await ensureUserSession(ctx, workspace, userId, requested)
+   // 会话已存在且请求了不同模型 → 明确报错（模型在会话创建时固化）
+   if (requested.provider && requested.model) {
+     const current = currentAgentModel(agent)
+@@ -382,10 +510,12 @@ function cancelTask(taskId) {
+   return { taskId, cancelled: true }
+ }
+ 
+-async function getMemory(ctx, user, workspaceId) {
++async function getMemory(ctx, user, workspaceId, explicitSid) {
+   const workspace = workspaces.get(workspaceId)
+   if (!workspace) throw httpError(404, 'workspace not found')
+-  const sid = memSessionId(user.id, workspaceId)
++  // 优先读调用方点名的会话；没点名才回落到「当前会话」缓存或确定性会话。
++  const live = sessions.get(memKey(user.id, workspaceId))
++  const sid = explicitSid || (live && live.id ? live.id : memSessionId(user.id, workspaceId))
+   const sessionQuery = ctx.get('sessionQuery')
+   const messages = []
+   if (sessionQuery) {
+@@ -427,15 +557,19 @@ async function createWorkspace(ctx, args) {
+   const name = typeof args.name === 'string' && args.name.trim() ? args.name.trim() : path
+   const id = randId('ws'); const hostSessionId = 'host-' + id
+   let nativeId
++  let nativePath
+   const registry = ctx.get('workspaceRegistry')
+   if (registry) {
+     try {
+       const native = await registry.create(path, name); nativeId = native.id
++      // 用 registry 归一化后的路径（反斜杠、盘符统一），否则 attachSession 的
++      // 严格字符串比较会把网关建的会话判成「cwd 不匹配」，会话就落到「未分组」。
++      if (native && typeof native.path === 'string' && native.path) nativePath = native.path
+     } catch (err) { throw httpError(400, 'workspace path invalid or already claimed: ' + (err?.message ?? err)) }
+   } else {
+     console.warn('[dsh-api-gateway] workspaceRegistry unavailable; workspace not visible in GUI')
+   }
+-  const workspace = { id, name, path, hostSessionId, nativeId, createdAt: Date.now() }
++  const workspace = { id, name, path: nativePath || path, hostSessionId, nativeId, createdAt: Date.now() }
+   workspaces.set(id, workspace); await persistWorkspaces()
+   try {
+     await ensureHost(ctx, workspace)
+@@ -444,7 +578,7 @@ async function createWorkspace(ctx, args) {
+     if (registry && nativeId) { try { await registry.delete(nativeId) } catch {} }
+     throw httpError(400, 'workspace path invalid or host agent creation failed: ' + (err?.message ?? err))
+   }
+-  return { id, name, path, hostSessionId, nativeId, createdAt: workspace.createdAt }
++  return { id, name, path: workspace.path, hostSessionId, nativeId, createdAt: workspace.createdAt }
+ }
+ 
+ async function deleteWorkspace(ctx, workspaceId) {
+@@ -495,6 +629,7 @@ function sendJson(res, status, payload) {
+ function buildHandler(ctx) {
+   return async (req, res) => {
+     try {
++      publishEndpoint(ctx.get('webServer'))
+       if (req.method === 'OPTIONS') { sendJson(res, 204, {}); return }
+       const { pathname, params } = parsePath(req.url || '/')
+       const rest = pathname.startsWith(BIZ_PREFIX) ? pathname.slice(BIZ_PREFIX.length) : pathname
+@@ -502,8 +637,10 @@ function buildHandler(ctx) {
+       if (segments.length === 0) { sendJson(res, 200, { name: 'dsh-api-gateway', version: '23', enabled: true }); return }
+       let payload
+       if (segments[0] === 'health') {
++        // 该版本 subagents 服务没有 list()，只在存在时调用，避免健康检查 500。
+         const subagents = ctx.get('subagents')
+-        payload = { ok: true, providers: subagents ? subagents.list() : [], users: users.size, workspaces: workspaces.size }
++        const providers = subagents && typeof subagents.list === 'function' ? subagents.list() : []
++        payload = { ok: true, providers, users: users.size, workspaces: workspaces.size }
+       } else if (segments[0] === 'models') {
+         requireUser(req)
+         if (req.method === 'GET' && segments.length === 1) payload = await listModelsForGateway(ctx)
+@@ -529,12 +666,38 @@ function buildHandler(ctx) {
+         } else if (req.method === 'GET' && segments.length === 2) payload = await getTask(ctx, user.id, segments[1])
+         else if (req.method === 'POST' && segments.length === 3 && segments[2] === 'cancel') payload = cancelTask(segments[1])
+         else throw httpError(404, 'task endpoint not found')
++      } else if (segments[0] === 'sessions') {
++        requireUser(req)
++        if (req.method === 'POST' && segments.length === 1) {
++          const args = await readJson(req)
++          const workspaceId = typeof args.workspaceId === 'string' ? args.workspaceId.trim() : ''
++          if (!workspaceId) throw httpError(400, 'workspaceId is required')
++          const workspace = workspaces.get(workspaceId)
++          if (!workspace) throw httpError(404, 'workspace not found')
++          payload = { sessionId: await createSessionForWorkspace(ctx, workspace, args.agentPreset), workspaceId }
++        } else if (req.method === 'POST' && segments.length === 2 && segments[1] === 'attach') {
++          const args = await readJson(req)
++          const workspaceId = typeof args.workspaceId === 'string' ? args.workspaceId.trim() : ''
++          if (!workspaceId) throw httpError(400, 'workspaceId is required')
++          const workspace = workspaces.get(workspaceId)
++          if (!workspace) throw httpError(404, 'workspace not found')
++          payload = await attachSessionsToWorkspace(ctx, workspace, typeof args.sessionId === 'string' ? args.sessionId.trim() : undefined)
++        } else if (req.method === 'POST' && segments.length === 2 && segments[1] === 'detach') {
++          const args = await readJson(req)
++          const workspaceId = typeof args.workspaceId === 'string' ? args.workspaceId.trim() : ''
++          const sessionId = typeof args.sessionId === 'string' ? args.sessionId.trim() : ''
++          if (!workspaceId) throw httpError(400, 'workspaceId is required')
++          if (!sessionId) throw httpError(400, 'sessionId is required')
++          const workspace = workspaces.get(workspaceId)
++          if (!workspace) throw httpError(404, 'workspace not found')
++          payload = await detachSessionFromWorkspace(ctx, workspace, sessionId)
++        } else throw httpError(404, 'sessions endpoint not found')
+       } else if (segments[0] === 'memory') {
+         const user = requireUser(req)
+         if (req.method === 'GET' && segments.length === 1) {
+           const workspaceId = params.workspace || params.workspaceId
+           if (!workspaceId) throw httpError(400, 'workspace query param required')
+-          payload = await getMemory(ctx, user, workspaceId)
++          payload = await getMemory(ctx, user, workspaceId, params.sessionId)
+         } else if (req.method === 'DELETE' && segments.length === 1) {
+           const workspaceId = params.workspace || params.workspaceId
+           if (!workspaceId) throw httpError(400, 'workspace query param required')
+@@ -551,8 +714,9 @@ function buildHandler(ctx) {
+ 
+ // ---------- 控制端点（始终监听） ----------
+ function buildControlHandler(ctx) {
+-  return async (req, res) => {
++  return async (req, res, peer) => {
+     try {
++      publishEndpoint(ctx.get('webServer'))
+       if (req.method === 'OPTIONS') { sendJson(res, 204, {}); return }
+       const { pathname } = parsePath(req.url || '/')
+       const rest = pathname.startsWith(CTL_PREFIX) ? pathname.slice(CTL_PREFIX.length) : pathname
+@@ -564,6 +728,9 @@ function buildControlHandler(ctx) {
+       const op = segments[0]
+       if (op === 'status') {
+         if (req.method !== 'GET') throw httpError(405, 'method not allowed')
++        // 有 DSH 会话（peer，即 DSH 页面本身）才允许免 token 读状态并带回 adminToken；
++        // 凭 x-api-key 放行进来的外部请求必须先证明自己是 admin，否则连状态都不给看。
++        if (peer === undefined) requireAdmin(req)
+         sendJson(res, 200, { enabled: bizEnabled, adminToken, users: users.size, workspaces: workspaces.size })
+         return
+       }
+@@ -578,10 +745,11 @@ function buildControlHandler(ctx) {
+         } else {
+           const webServer = ctx.get('webServer')
+           if (!webServer) throw httpError(503, 'webServer unavailable')
+-          bizDisposer = webServer.register({ kind: 'prefix', path: BIZ_PREFIX, handler: buildHandler(ctx) })
++          bizDisposer = webServer.register({ kind: 'prefix', path: BIZ_PREFIX, auth: credentialGate, handler: buildHandler(ctx) })
+           bizEnabled = true; persistConfig()
+           console.log('[dsh-api-gateway] business API enabled: ' + BIZ_PREFIX)
+         }
++        publishEndpoint(ctx.get('webServer'))
+         sendJson(res, 200, { enabled: bizEnabled })
+         return
+       }
+@@ -602,6 +770,33 @@ function buildControlHandler(ctx) {
+   }
+ }
+ 
++// 把当前可用的访问地址落盘到 <stateDir>/endpoint.json，供外部系统稳定发现。
++// DSH 每次启动端口随机，外部系统读这个文件就不必手工同步地址。
++let lastPublished = null
++
++function publishEndpoint(webServer) {
++  if (!webServer || typeof webServer.getOrigin !== 'function' || !stateDir) return
++  let origin
++  try { origin = webServer.getOrigin() } catch { return } // 监听尚未绑定端口
++  const key = origin + '|' + String(bizEnabled)
++  if (key === lastPublished) return
++  lastPublished = key
++  try {
++    const payload = {
++      name: 'dsh-api-gateway',
++      baseUrl: origin,
++      controlPrefix: CTL_PREFIX,
++      businessPrefix: BIZ_PREFIX,
++      enabled: bizEnabled,
++      adminTokenFile: join(stateDir, 'gateway-config.json'),
++      updatedAt: Date.now(),
++    }
++    writeFileSync(join(stateDir, 'endpoint.json'), JSON.stringify(payload, null, 2) + '\n', 'utf8')
++  } catch (err) {
++    console.error(`[dsh-api-gateway] publish endpoint failed: ${err?.message ?? err}`)
++  }
++}
++
+ export function apply(ctx) {
+   try {
+     lastCtx = ctx
+@@ -617,14 +812,24 @@ export function apply(ctx) {
+       return
+     }
+     // 控制端点始终监听（默认开启）
+-    const ctlDisposer = webServer.register({ kind: 'prefix', path: CTL_PREFIX, handler: buildControlHandler(ctx) })
++    const ctlDisposer = webServer.register({ kind: 'prefix', path: CTL_PREFIX, auth: credentialGate, handler: buildControlHandler(ctx) })
+     console.log('[dsh-api-gateway] control endpoint ready: ' + CTL_PREFIX)
+     writeFileSync(diagFile('gateway-error.txt'), 'apply: control registered OK\n', 'utf8')
+ 
++    // 端口可能在本插件加载后才绑定：先试一次，再以 250ms 间隔最多重试 10 秒。
++    publishEndpoint(webServer)
++    let publishTries = 0
++    const publishTimer = setInterval(() => {
++      publishTries += 1
++      publishEndpoint(ctx.get('webServer'))
++      if (lastPublished !== null || publishTries >= 40) clearInterval(publishTimer)
++    }, 250)
++    if (typeof publishTimer.unref === 'function') publishTimer.unref()
++
+     // 业务端点默认关闭；若上次启用过则恢复
+     if (bizEnabled) {
+       try {
+-        bizDisposer = webServer.register({ kind: 'prefix', path: BIZ_PREFIX, handler: buildHandler(ctx) })
++        bizDisposer = webServer.register({ kind: 'prefix', path: BIZ_PREFIX, auth: credentialGate, handler: buildHandler(ctx) })
+         console.log('[dsh-api-gateway] business API restored: ' + BIZ_PREFIX)
+       } catch (err) {
+         bizEnabled = false; persistConfig()
+@@ -637,6 +842,7 @@ export function apply(ctx) {
+     ctx.effect(() => () => {
+       try { ctlDisposer() } catch {}
+       if (bizDisposer) { try { bizDisposer() } catch {} }
++      try { clearInterval(publishTimer) } catch {}
+       pending.clear()
+     })
+   } catch (err) {

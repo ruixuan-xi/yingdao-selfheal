@@ -1,0 +1,57 @@
+--- a/client.js
++++ b/client.js
+@@ -1,4 +1,4 @@
+-// DSH API 网关 —— Client 端（正式插件，随 DSH 启动常驻）
++﻿// DSH API 网关 —— Client 端（正式插件，随 DSH 启动常驻）
+ // 通过 fetch 调用控制端点 /api/dsh/_gw/* 实现：状态查询、启停、配 token
+ // 左下角图标（sidebar.footer.action）+ 设置页（settings.section）
+ 
+@@ -56,29 +56,37 @@
+ 				}
+ 			};
+ 			const title = enabled
+-				? "DSH API \u7f51\u5173\u5df2\u542f\u7528 - \u70b9\u51fb\u505c\u7528"
+-				: "DSH API \u7f51\u5173\u5df2\u505c\u7528 - \u70b9\u51fb\u542f\u7528";
++				? "DSH API \u7f51\u5173\u5df2\u5f00\u542f - \u70b9\u51fb\u505c\u7528"
++				: "DSH API \u7f51\u5173\u5df2\u505c\u7528 - \u70b9\u51fb\u5f00\u542f";
++			const wide = !!(props && props.wide);
++			const label = enabled ? "\u5df2\u5f00\u542f DSH API \u7f51\u5173" : "\u5df2\u505c\u7528 DSH API \u7f51\u5173";
+ 			return react.createElement(
+ 				"button",
+ 				{
+ 					onClick,
+ 					title,
+ 					style: {
+-						display: "flex",
++						display: "inline-flex",
+ 						alignItems: "center",
+ 						justifyContent: "center",
+-						width: "28px",
+-						height: "28px",
+-						borderRadius: "6px",
+-						border: "1px solid " + (enabled ? "rgba(80,200,120,0.6)" : "rgba(128,128,128,0.35)"),
+-						background: enabled ? "rgba(80,200,120,0.15)" : "transparent",
+-						color: enabled ? "#4fc47a" : "rgba(160,160,160,0.8)",
++						gap: "5px",
++						height: "26px",
++						padding: wide ? "0 10px" : "0 6px",
++						borderRadius: "13px",
++						border: "1px solid " + (enabled ? "rgba(80,200,120,0.55)" : "rgba(128,128,128,0.35)"),
++						background: enabled ? "rgba(80,200,120,0.12)" : "transparent",
++						color: enabled ? "#3fae6b" : "rgba(150,150,150,0.9)",
+ 						cursor: "pointer",
+-						fontSize: "14px",
++						fontSize: "11px",
++						fontWeight: 500,
+ 						lineHeight: "1",
++						whiteSpace: "nowrap",
++						maxWidth: "100%",
++						overflow: "hidden",
+ 					},
+ 				},
+-				enabled ? "\u2714" : "\u2716"
++				react.createElement("span", { style: { fontSize: "12px" } }, enabled ? "\u2705" : "\u26d4"),
++				wide ? react.createElement("span", { style: { overflow: "hidden", textOverflow: "ellipsis" } }, label) : null
+ 			);
+ 		}
+ 

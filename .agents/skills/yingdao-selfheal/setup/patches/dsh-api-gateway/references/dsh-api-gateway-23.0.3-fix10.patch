@@ -1,0 +1,93 @@
+--- a/host.js
++++ b/host.js
+@@ -42,6 +42,7 @@
+ const hosts = new Map()
+ const sessions = new Map()
+ const pending = new Map()
++const handles = new Map() // sessionId → AgentHandle：留着手柄才能摘掉已失效的 live agent
+ 
+ // ---------- 持久化 ----------
+ function stateFile(name) { return join(stateDir, name) }
+@@ -339,9 +340,45 @@
+   if (live) return live
+   try {
+     const handle = await agents.resume({ resumeSessionId: sessionId })
++    handles.set(sessionId, handle)
+     return handle.agent
+   } catch {
+     throw httpError(404, 'session not found: ' + sessionId)
++  }
++}
++
++// followup 之后确认会话里真的多了一条 user/message。
++// 陈旧的 live agent（fiber 已释放）会静默吞掉 followup，否则调用方只能拿到空结果。
++async function followupLanded(ctx, sessionId, afterSeq, timeoutMs = 1500) {
++  const sessionQuery = ctx.get('sessionQuery')
++  if (!sessionQuery) return true // 无法观测时保持原行为
++  const deadline = Date.now() + timeoutMs
++  while (Date.now() < deadline) {
++    try {
++      const snap = await sessionQuery.readSession(sessionId)
++      if (snap.events.some((ev) => ev.seq > afterSeq && ev.type === 'user/message')) return true
++    } catch {
++      return true // 读不到就按原行为处理，避免误伤
++    }
++    await new Promise((resolve) => setTimeout(resolve, 100))
++  }
++  return false
++}
++
++// 摘掉失效的 agent，再从磁盘 resume 一条新的。摘不掉（不是本进程建的）返回 undefined。
++async function reviveSessionAgent(ctx, sessionId) {
++  const agents = ctx.get('agents')
++  const held = handles.get(sessionId)
++  if (!held) return undefined
++  try { await held.dispose() } catch {}
++  handles.delete(sessionId)
++  try {
++    const handle = await agents.resume({ resumeSessionId: sessionId })
++    handles.set(sessionId, handle)
++    return handle.agent
++  } catch (err) {
++    console.error(`[dsh-api-gateway] revive failed ${sessionId}: ${err?.message ?? err}`)
++    return undefined
+   }
+ }
+ 
+@@ -446,7 +483,7 @@
+   const requested = buildAgentOptions(args)
+   await ensureHost(ctx, workspace)
+   const explicitSid = typeof args.sessionId === 'string' && args.sessionId.trim() ? args.sessionId.trim() : null
+-  const agent = explicitSid
++  let agent = explicitSid
+     ? await resolveSessionAgent(ctx, explicitSid)
+     : await ensureUserSession(ctx, workspace, userId, requested)
+   // 会话已存在且请求了不同模型 → 明确报错（模型在会话创建时固化）
+@@ -457,10 +494,26 @@
+     }
+   }
+   const imageBlocks = await buildImageBlocks(ctx, args.images)
+-  const lastSeq = await sessionLastSeq(ctx, agent.session.id)
+   const content = [{ type: 'text', text: prompt }, ...imageBlocks]
+   const message = { id: makeMessageId(), role: 'user', content, source: { kind: 'user' } }
++
++  let lastSeq = await sessionLastSeq(ctx, agent.session.id)
+   agent.followup(message)
++  // 陈旧的 live agent 会吞掉 followup：确认这条 user/message 真的进了会话。
++  // 没进就摘掉旧 agent、重新 resume 再投一次；仍然不行就明确报错，而不是回一个空结果。
++  if (!(await followupLanded(ctx, agent.session.id, lastSeq))) {
++    const previous = agent
++    agent = await reviveSessionAgent(ctx, previous.session.id)
++    if (!agent) {
++      throw httpError(503, 'session agent is not accepting messages: ' + previous.session.id + '; open this session in the DSH GUI once, or restart DSH')
++    }
++    for (const [key, value] of sessions) if (value === previous) sessions.set(key, agent)
++    lastSeq = await sessionLastSeq(ctx, agent.session.id)
++    agent.followup(message)
++    if (!(await followupLanded(ctx, agent.session.id, lastSeq))) {
++      throw httpError(503, 'session agent is not accepting messages: ' + agent.session.id + '; open this session in the DSH GUI once, or restart DSH')
++    }
++  }
+   const taskId = randId('task')
+   pending.set(taskId, { userId, workspaceId, sessionId: agent.session.id, lastSeq, submittedAt: Date.now() })
+   const modelInfo = requested.provider ? { provider: requested.provider, model: requested.model } : currentAgentModel(agent)

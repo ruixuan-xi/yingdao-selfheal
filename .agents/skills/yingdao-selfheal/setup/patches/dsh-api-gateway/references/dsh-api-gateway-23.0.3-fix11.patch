@@ -1,0 +1,206 @@
+--- a/host.js
++++ b/host.js
+@@ -4,7 +4,7 @@
+ //  - 业务端点 /api/dsh/* 默认关闭，通过控制端点手动启用
+ //  - 状态/用户/工作区持久化在 $DSH_HOME/.dsh-api/
+ import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
+-import { join } from 'node:path'
++import { join, isAbsolute } from 'node:path'
+ import { Buffer } from 'node:buffer'
+ 
+ // 诊断标记目录：优先 $DSH_HOME，其次 ~/.dsh（发布版不硬编码本机路径）
+@@ -648,6 +648,178 @@
+ 
+ function listWorkspaces() {
+   return [...workspaces.values()].map((w) => ({ id: w.id, name: w.name, path: w.path, hostSessionId: w.hostSessionId, nativeId: w.nativeId || null, createdAt: w.createdAt }))
++}
++
++// ---------- 文件上传 ----------
++const UPLOAD_DIR = '.dsh-uploads'
++const UPLOAD_MAX_BYTES = 64 * 1024 * 1024 // 64 MB
++
++// 只保留文件名部分，去掉目录分隔符与控制字符，避免写出工作区。
++function safeFileName(raw) {
++  const base = String(raw || '').split(/[\\/]/).pop()
++    .replace(/[\u0000-\u001f<>:"|?*]/g, '')
++    .trim()
++  const name = base === '' || base === '.' || base === '..' ? 'file' : base
++  return name.length > 120 ? name.slice(-120) : name
++}
++
++// 允许调用方给一个子目录（例如按业务分），但拒绝 . / .. / 绝对路径。
++function safeSubDir(raw) {
++  if (typeof raw !== 'string') return ''
++  return raw.replace(/\\/g, '/')
++    .split('/')
++    .map((s) => s.trim())
++    .filter((s) => s && s !== '.' && s !== '..' && !s.includes(':'))
++    .join('/')
++    .slice(0, 200)
++}
++
++// POST /api/dsh/files：base64 上传，落到 <workspace>/.dsh-uploads/<stamp>-<name>
++async function uploadFile(args) {
++  const workspaceId = typeof args.workspaceId === 'string' ? args.workspaceId.trim() : ''
++  if (!workspaceId) throw httpError(400, 'workspaceId is required')
++  const workspace = workspaces.get(workspaceId)
++  if (!workspace) throw httpError(404, 'workspace not found')
++  if (typeof args.data !== 'string' || !args.data.trim()) throw httpError(400, 'data (base64) is required')
++
++  const buf = Buffer.from(args.data, 'base64')
++  if (buf.length === 0) throw httpError(400, 'data is empty or not valid base64')
++  if (buf.length > UPLOAD_MAX_BYTES) throw httpError(413, 'file too large (max 64MB)')
++
++  const dir = join(workspace.path, UPLOAD_DIR, safeSubDir(args.dir))
++  mkdirSync(dir, { recursive: true })
++  const stamp = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8)
++  const name = safeFileName(args.name)
++  const target = join(dir, stamp + '-' + name)
++  writeFileSync(target, buf)
++
++  return {
++    workspaceId,
++    name,
++    path: target,
++    relativePath: target.slice(workspace.path.length + 1).replace(/\\/g, '/'),
++    bytes: buf.length,
++  }
++}
++
++// ---------- 会话执行端点（对齐其他平台的 conversations/{id}/execute） ----------
++function readSessionCwd(sessionId) {
++  try {
++    const p = join(DIAG_DIR, 'storages', 'session_projcache', 'sessions', sessionId + '.json')
++    if (!existsSync(p)) return null
++    const j = JSON.parse(readFileSync(p, 'utf8'))
++    return j && j.record && j.record.identity ? j.record.identity.cwd || null : null
++  } catch {
++    return null
++  }
++}
++
++// 从 sessionId 反推工作区：显式参数优先，其次按会话 cwd 匹配，最后唯一工作区时兜底。
++function workspaceForSession(sessionId, explicitId) {
++  if (typeof explicitId === 'string' && explicitId.trim()) {
++    const ws = workspaces.get(explicitId.trim())
++    if (!ws) throw httpError(404, 'workspace not found')
++    return ws
++  }
++  const cwd = readSessionCwd(sessionId)
++  if (cwd) {
++    const target = normPath(cwd)
++    for (const ws of workspaces.values()) if (normPath(ws.path) === target) return ws
++  }
++  if (workspaces.size === 1) return [...workspaces.values()][0]
++  throw httpError(400, 'workspaceId is required (cannot resolve workspace from session)')
++}
++
++function mediaTypeOf(name) {
++  const n = String(name || '').toLowerCase()
++  if (n.endsWith('.png')) return 'image/png'
++  if (n.endsWith('.jpg') || n.endsWith('.jpeg')) return 'image/jpeg'
++  if (n.endsWith('.webp')) return 'image/webp'
++  if (n.endsWith('.gif')) return 'image/gif'
++  return 'application/octet-stream'
++}
++
++// attachments 里的每一项 {"url": "...", "filename": "..."}；url 支持 data: / http(s) / 本机绝对路径。
++async function materializeAttachment(att, workspace) {
++  const filename = safeFileName((att && (att.filename || att.name)) || 'file')
++  const url = att && typeof att.url === 'string' ? att.url.trim() : ''
++  if (!url) throw httpError(400, 'attachment.url is required')
++
++  let buf
++  const dataMatch = /^data:([^;,]+)?(;base64)?,([\s\S]*)$/i.exec(url)
++  if (dataMatch) {
++    buf = dataMatch[2]
++      ? Buffer.from(dataMatch[3], 'base64')
++      : Buffer.from(decodeURIComponent(dataMatch[3]), 'utf8')
++  } else if (/^https?:\/\//i.test(url)) {
++    const res = await fetch(url, { signal: AbortSignal.timeout(15000) })
++    if (!res.ok) throw httpError(400, 'cannot download attachment: HTTP ' + res.status)
++    const declared = Number(res.headers.get('content-length') || 0)
++    if (declared > UPLOAD_MAX_BYTES) throw httpError(413, 'attachment too large (max 64MB)')
++    buf = Buffer.from(await res.arrayBuffer())
++  } else if (isAbsolute(url)) {
++    try {
++      buf = readFileSync(url)
++    } catch (err) {
++      throw httpError(400, 'cannot read attachment path: ' + (err && err.message ? err.message : String(err)))
++    }
++  } else {
++    throw httpError(400, 'attachment.url must be http(s), a data: URI, or an absolute path')
++  }
++
++  if (!buf || buf.length === 0) throw httpError(400, 'attachment is empty')
++  if (buf.length > UPLOAD_MAX_BYTES) throw httpError(413, 'attachment too large (max 64MB)')
++
++  const dir = join(workspace.path, UPLOAD_DIR)
++  mkdirSync(dir, { recursive: true })
++  const stamp = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8)
++  const target = join(dir, stamp + '-' + filename)
++  writeFileSync(target, buf)
++
++  return {
++    filename,
++    path: target,
++    relativePath: target.slice(workspace.path.length + 1).replace(/\\/g, '/'),
++    bytes: buf.length,
++    kind: mediaTypeOf(filename).startsWith('image/') ? 'image' : 'file',
++    buffer: buf,
++  }
++}
++
++// POST /api/dsh/conversations/:sessionId/execute
++// body: { "content": "...", "attachments": [{ "url": "...", "filename": "..." }], "workspaceId": "可选" }
++async function executeConversation(ctx, user, sessionId, args) {
++  const content = typeof args.content === 'string' ? args.content
++    : typeof args.prompt === 'string' ? args.prompt : ''
++  const list = Array.isArray(args.attachments) ? args.attachments : []
++  if (!content.trim() && list.length === 0) throw httpError(400, 'content is required')
++
++  const workspace = workspaceForSession(sessionId, args.workspaceId)
++  const saved = []
++  const images = []
++  for (const att of list) {
++    const item = await materializeAttachment(att, workspace)
++    saved.push({ filename: item.filename, relativePath: item.relativePath, bytes: item.bytes, kind: item.kind })
++    if (item.kind === 'image') {
++      images.push({ data: item.buffer.toString('base64'), mediaType: mediaTypeOf(item.filename), name: item.filename })
++    }
++  }
++
++  let prompt = content
++  const files = saved.filter((s) => s.kind !== 'image')
++  if (files.length > 0) {
++    prompt += (prompt.trim() ? '\n\n' : '') +
++      '附件（已保存在工作区里，用文件工具读取）：\n' +
++      files.map((f) => '- ' + f.relativePath).join('\n')
++  }
++
++  const task = await submitTask(ctx, user.id, workspace.id, {
++    workspaceId: workspace.id,
++    sessionId,
++    prompt,
++    images: images.length > 0 ? images : undefined,
++  })
++  return { ...task, workspaceId: workspace.id, attachments: saved }
+ }
+ 
+ function authKey(req) {
+@@ -745,6 +917,15 @@
+           if (!workspace) throw httpError(404, 'workspace not found')
+           payload = await detachSessionFromWorkspace(ctx, workspace, sessionId)
+         } else throw httpError(404, 'sessions endpoint not found')
++      } else if (segments[0] === 'conversations') {
++        const user = requireUser(req)
++        if (req.method === 'POST' && segments.length === 3 && segments[2] === 'execute') {
++          payload = await executeConversation(ctx, user, segments[1], await readJson(req))
++        } else throw httpError(404, 'conversations endpoint not found')
++      } else if (segments[0] === 'files') {
++        requireUser(req)
++        if (req.method === 'POST' && segments.length === 1) payload = await uploadFile(await readJson(req))
++        else throw httpError(404, 'files endpoint not found')
+       } else if (segments[0] === 'memory') {
+         const user = requireUser(req)
+         if (req.method === 'GET' && segments.length === 1) {

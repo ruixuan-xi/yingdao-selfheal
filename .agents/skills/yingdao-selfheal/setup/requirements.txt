@@ -1,0 +1,4 @@
+# 自愈脚本的第三方 Python 依赖（Python >= 3.11）。
+# 外部工具 xbot-cli、影刀客户端 / Chrome 桥接、DSH Desktop（完整自动闭环）另行安装。
+requests>=2.31.0
+zstandard>=0.22.0

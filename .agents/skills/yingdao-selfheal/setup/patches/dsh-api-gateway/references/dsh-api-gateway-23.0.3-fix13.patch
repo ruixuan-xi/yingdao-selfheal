@@ -1,0 +1,89 @@
+--- a/host.js
++++ b/host.js
+@@ -347,22 +347,37 @@
+   }
+ }
+ 
+-// followup 之后确认会话里真的多了一条 user/message。
+-// 陈旧的 live agent（fiber 已释放）会静默吞掉 followup，否则调用方只能拿到空结果。
+-async function followupLanded(ctx, sessionId, afterSeq, timeoutMs = 1500) {
++// followup/steer 之后确认消息真的被 agent 接纳了。
++// 运行中的 agent：followup 进入 next-turn 队列、steer 进入 next-step 队列，在轮次结束前
++// 不会产生 user/message 事件；只盯事件会把“已排队”误判成失败并返回 503（实际上稍后仍会执行）。
++function inboxLanded(agent, messageId) {
++  try {
++    const inbox = agent && agent.inbox
++    if (!inbox) return false
++    const pendingMessages = [...(inbox.nextTurn || []), ...(inbox.nextStep || [])]
++    return pendingMessages.some((item) => item && item.id === messageId)
++  } catch {
++    return false
++  }
++}
++
++// 陈旧的 live agent（fiber 已释放）会静默吞掉消息，否则调用方只能拿到空结果。
++async function followupLanded(ctx, agent, afterSeq, messageId, timeoutMs = 1500) {
+   const sessionQuery = ctx.get('sessionQuery')
+   if (!sessionQuery) return true // 无法观测时保持原行为
+   const deadline = Date.now() + timeoutMs
+   while (Date.now() < deadline) {
++    // 队列中的消息在 user/message 事件落盘之前也要算已送达。
++    if (inboxLanded(agent, messageId)) return true
+     try {
+-      const snap = await sessionQuery.readSession(sessionId)
++      const snap = await sessionQuery.readSession(agent.session.id)
+       if (snap.events.some((ev) => ev.seq > afterSeq && ev.type === 'user/message')) return true
+     } catch {
+       return true // 读不到就按原行为处理，避免误伤
+     }
+     await new Promise((resolve) => setTimeout(resolve, 100))
+   }
+-  return false
++  return inboxLanded(agent, messageId)
+ }
+ 
+ // 摘掉失效的 agent，再从磁盘 resume 一条新的。摘不掉（不是本进程建的）返回 undefined。
+@@ -496,12 +511,20 @@
+   const imageBlocks = await buildImageBlocks(ctx, args.images)
+   const content = [{ type: 'text', text: prompt }, ...imageBlocks]
+   const message = { id: makeMessageId(), role: 'user', content, source: { kind: 'user' } }
++  // mode=steer：运行中的 agent 在下一个 step 边界消费；idle 时从新轮次开始。
++  // 省略或 followup：进入 next-turn 队列（普通下一轮追问）。
++  const mode = args.mode === undefined || args.mode === null || args.mode === '' ? 'followup' : args.mode
++  if (mode !== 'followup' && mode !== 'steer') throw httpError(400, 'mode must be followup or steer')
++  const deliver = (target) => {
++    if (mode === 'steer') target.steer(message)
++    else target.followup(message)
++  }
+ 
+   let lastSeq = await sessionLastSeq(ctx, agent.session.id)
+-  agent.followup(message)
+-  // 陈旧的 live agent 会吞掉 followup：确认这条 user/message 真的进了会话。
++  deliver(agent)
++  // 陈旧的 live agent 会吞掉消息：确认 inbox 或 user/message 真的接纳了它。
+   // 没进就摘掉旧 agent、重新 resume 再投一次；仍然不行就明确报错，而不是回一个空结果。
+-  if (!(await followupLanded(ctx, agent.session.id, lastSeq))) {
++  if (!(await followupLanded(ctx, agent, lastSeq, message.id))) {
+     const previous = agent
+     agent = await reviveSessionAgent(ctx, previous.session.id)
+     if (!agent) {
+@@ -509,15 +532,15 @@
+     }
+     for (const [key, value] of sessions) if (value === previous) sessions.set(key, agent)
+     lastSeq = await sessionLastSeq(ctx, agent.session.id)
+-    agent.followup(message)
+-    if (!(await followupLanded(ctx, agent.session.id, lastSeq))) {
++    deliver(agent)
++    if (!(await followupLanded(ctx, agent, lastSeq, message.id))) {
+       throw httpError(503, 'session agent is not accepting messages: ' + agent.session.id + '; open this session in the DSH GUI once, or restart DSH')
+     }
+   }
+   const taskId = randId('task')
+-  pending.set(taskId, { userId, workspaceId, sessionId: agent.session.id, lastSeq, submittedAt: Date.now() })
++  pending.set(taskId, { userId, workspaceId, sessionId: agent.session.id, lastSeq, mode, submittedAt: Date.now() })
+   const modelInfo = requested.provider ? { provider: requested.provider, model: requested.model } : currentAgentModel(agent)
+-  return { taskId, sessionId: agent.session.id, workspaceId, userId, ...(modelInfo ? { model: modelInfo } : {}) }
++  return { taskId, sessionId: agent.session.id, workspaceId, userId, mode, ...(modelInfo ? { model: modelInfo } : {}) }
+ }
+ 
+ function findPendingByUser(userId, taskId) {

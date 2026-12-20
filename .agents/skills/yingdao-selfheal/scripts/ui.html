@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>影刀自愈记录</title>
+<style>
+:root{
+  --bg:#f7f7f8; --card:#fff; --text:#1a1a1a; --muted:#78787d; --line:#e6e6e9;
+  --ok:#0f7b3f; --okbg:#e9f7ef; --fix:#1f5fbf; --fixbg:#eaf1fc;
+  --warn:#a35a00; --warnbg:#fdf3e3; --err:#b32d2d; --errbg:#fdecec;
+}
+@media (prefers-color-scheme: dark){
+  :root{ --bg:#161618; --card:#1e1e21; --text:#ececef; --muted:#95959c; --line:#2e2e33;
+    --ok:#5fd08a; --okbg:#16281d; --fix:#7aa9f5; --fixbg:#16202f;
+    --warn:#e0a45c; --warnbg:#2a2013; --err:#f08a8a; --errbg:#2a1717; }
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);
+  font:14px/1.6 -apple-system,"Segoe UI","Microsoft YaHei",system-ui,sans-serif}
+.wrap{max-width:900px;margin:0 auto;padding:24px 16px 60px}
+h1{font-size:19px;font-weight:600;margin:0 0 4px}
+.sub{color:var(--muted);font-size:13px;margin-bottom:18px}
+.stats{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:18px}
+.stat{background:var(--card);border:1px solid var(--line);border-radius:10px;
+  padding:10px 14px;min-width:96px}
+.stat b{display:block;font-size:20px;font-weight:600;line-height:1.2}
+.stat span{color:var(--muted);font-size:12px}
+.item{background:var(--card);border:1px solid var(--line);border-radius:12px;
+  padding:14px 16px;margin-bottom:10px;cursor:pointer;transition:border-color .12s}
+.item:hover{border-color:var(--muted)}
+.row{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+.time{color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
+.tag{font-size:12px;padding:1px 8px;border-radius:20px;white-space:nowrap;font-weight:500}
+.t-ok{color:var(--ok);background:var(--okbg)}
+.t-fix{color:var(--fix);background:var(--fixbg)}
+.t-warn{color:var(--warn);background:var(--warnbg)}
+.t-err{color:var(--err);background:var(--errbg)}
+.lead{margin-top:6px;font-size:13.5px}
+.dim{color:var(--muted);font-size:12.5px}
+.empty{text-align:center;color:var(--muted);padding:60px 0}
+.back{display:inline-block;margin-bottom:14px;color:var(--fix);text-decoration:none;font-size:13px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;
+  padding:16px 18px;margin-bottom:12px}
+.card h2{font-size:13px;font-weight:600;margin:0 0 10px;color:var(--muted);
+  letter-spacing:.04em}
+.kv{display:grid;grid-template-columns:88px 1fr;gap:6px 12px;font-size:13.5px}
+.kv dt{color:var(--muted)}
+.kv dd{margin:0;word-break:break-all}
+.round{border-left:2px solid var(--line);padding-left:14px;margin:0 0 14px}
+.round:last-child{margin-bottom:0}
+.round .rh{font-weight:500;margin-bottom:4px}
+pre{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px 12px;
+  overflow:auto;font-size:12.5px;line-height:1.5;margin:8px 0 0;
+  font-family:ui-monospace,Consolas,monospace}
+code{font-family:ui-monospace,Consolas,monospace;font-size:12.5px;
+  background:var(--bg);padding:1px 5px;border-radius:4px}
+ul{margin:6px 0 0;padding-left:20px}
+li{margin:3px 0}
+</style>
+</head>
+<body>
+<div class="wrap" id="app"></div>
+<script>
+const DATA = __DATA__;
+const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g,
+  c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+function tone(result){
+  if(!result) return ["t-warn","未知"];
+  if(result.includes("无需修复")) return ["t-ok","无需修复"];
+  if(result.includes("已完成")) return ["t-fix","已修复"];
+  if(result.includes("预演")) return ["t-warn","预演"];
+  if(result.includes("未修复")) return ["t-err","未修复"];
+  return ["t-warn", result.slice(0,10)];
+}
+
+function listPage(items){
+  const total = items.length;
+  const ok    = items.filter(i => (i.result||"").includes("已完成")).length;
+  const fine  = items.filter(i => (i.result||"").includes("无需修复")).length;
+  const bad   = items.filter(i => (i.result||"").includes("未修复")).length;
+  return `
+  <h1>影刀自愈记录</h1>
+  <div class="sub">最近 ${total} 次运行 · 点任意一条看完整过程</div>
+  <div class="stats">
+    <div class="stat"><b>${total}</b><span>总运行</span></div>
+    <div class="stat"><b style="color:var(--fix)">${ok}</b><span>已修复</span></div>
+    <div class="stat"><b style="color:var(--ok)">${fine}</b><span>无需修复</span></div>
+    <div class="stat"><b style="color:var(--err)">${bad}</b><span>未修复</span></div>
+  </div>
+  ${items.map(it => {
+    const [cls,label] = tone(it.result);
+    return `<div class="item" onclick="location.href='?id=${encodeURIComponent(it.id)}'">
+      <div class="row">
+        <span class="time">${esc(it.time)}</span>
+        <span class="tag ${cls}">${esc(label)}</span>
+        <span class="dim">${esc(it.app_name||"")} · ${esc(it.flow||"")}</span>
+      </div>
+      <div class="lead">${esc(it.lead||it.process||"")}</div>
+      ${it.meta ? `<div class="dim" style="margin-top:4px">${esc(it.meta)}</div>` : ""}
+    </div>`;
+  }).join("") || `<div class="empty">还没有记录</div>`}`;
+}
+
+function detailPage(d){
+  const [cls,label] = tone(d.result);
+  const rounds = (d.rounds||[]).map(r => {
+    const run = r.run || {};
+    const okTag = run.ok ? `<span class="tag t-ok">通过</span>`
+                         : `<span class="tag t-err">失败</span>`;
+    const bits = [];
+    if(run.elapsed_ms) bits.push(`${(run.elapsed_ms/1000).toFixed(1)} 秒`);
+    if(run.line_no) bits.push(`第 ${run.line_no} 行`);
+    if(run.block_name) bits.push(esc(run.block_name));
+    return `<div class="round">
+      <div class="rh">第 ${r.round||"?"} 轮 ${okTag}
+        <span class="dim">${bits.join(" · ")}</span></div>
+      ${run.message ? `<div class="dim" style="margin-top:4px">${esc(run.message)}</div>` : ""}
+      ${(run.errors||[]).length ? `<pre>${esc((run.errors||[]).map(e =>
+          (e.line_no?`第${e.line_no}行：`:"")+e.message).join("\n"))}</pre>` : ""}
+      ${(run.log_tail||[]).length ? `<pre>${esc(run.log_tail.join("\n"))}</pre>` : ""}
+    </div>`;
+  }).join("");
+
+  return `
+  <a class="back" href="?">&larr; 返回列表</a>
+  <h1>${esc(d.app_name||"未知应用")} <span class="tag ${cls}">${esc(label)}</span></h1>
+  <div class="sub">${esc(d.time)} · ${esc(d.flow||"")} · ${esc(d.account||"")}</div>
+
+  <div class="card">
+    <h2>结论</h2>
+    <div style="font-size:14px">${esc(d.process||d.result||"—")}</div>
+    ${(d.advice||[]).length ? `<ul>${d.advice.map(a=>`<li>${esc(a)}</li>`).join("")}</ul>` : ""}
+  </div>
+
+  ${d.fix_from != null ? `<div class="card">
+    <h2>改了什么</h2>
+    <div class="kv">
+      <dt>位置</dt><dd>第 ${esc(d.block_no||"?")} 个指令</dd>
+      <dt>原值</dt><dd><code>${esc(d.fix_from)}</code></dd>
+      <dt>改为</dt><dd><code>${esc(d.fix_to)}</code></dd>
+    </div>
+  </div>` : ""}
+
+  ${rounds ? `<div class="card"><h2>运行过程</h2>${rounds}</div>` : ""}
+
+  <div class="card">
+    <h2>收尾</h2>
+    <div class="kv">
+      <dt>编辑器</dt><dd>${d.editor_closed ? "已关闭" : "未关闭"}</dd>
+      <dt>发布</dt><dd>${d.published ? (d.published.ok
+          ? `已发布 v${esc(d.published.version||"")}`
+          : "发布失败：" + esc(d.published.error||""))
+          : "未发布"}</dd>
+      <dt>通知</dt><dd>${d.notify ? (d.notify.ok ? "已发送飞书" : "发送失败")
+          : "未发送"}</dd>
+    </div>
+  </div>`;
+}
+
+document.getElementById("app").innerHTML =
+  DATA.detail ? detailPage(DATA.detail) : listPage(DATA.items||[]);
+</script>
+</body>
+</html>

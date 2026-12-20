@@ -1,0 +1,22 @@
+# 本机运行数据/凭据，不进入版本库
+.env
+state/
+logs/
+reports/
+memory/
+uploads/
+skip_apps.txt
+
+# Python / 测试缓存
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+
+# 工作区临时附件与本地历史备份（含旧版本、截图、日志、可执行文件）
+.dsh-uploads/
+.dsh-work/
+.workbuddy/
+exports/
+screenshots/
+_archive/

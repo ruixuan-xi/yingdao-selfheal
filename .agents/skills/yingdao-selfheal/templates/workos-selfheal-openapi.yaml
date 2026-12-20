@@ -1,0 +1,175 @@
+openapi: 3.0.3
+info:
+  title: WorkOS-DSH桥接
+  version: 3.4.0
+  description: >
+    把用户原话及图片/文件附件转交本地 DSH；本地完成后直接通知用户。
+servers:
+  # WorkOS 导入时只取 origin 作 Base URL；路径前缀（/rpa-bridge）已写进下面的 paths。
+  - url: __BRIDGE_ORIGIN__
+paths:
+  __BRIDGE_PREFIX__/local.selfheal.submit:
+    post:
+      operationId: submit_selfheal_job
+      summary: 把新错误转交本地 DSH
+      description: >
+        收到「【影刀自愈派单｜NEW_INCIDENT】」时传入 job_uuid，调用一次。
+      security:
+        - BridgeToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [job_uuid]
+              properties:
+                job_uuid:
+                  type: string
+                  description: 派单消息里给出的 job_uuid。
+      responses:
+        "200":
+          description: 已受理或明确拒绝（ok=false 时看 error/message）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RelayResult"
+  __BRIDGE_PREFIX__/local.selfheal.followup:
+    post:
+      operationId: send_selfheal_followup
+      summary: 转发自愈会话的后续消息
+      description: >
+        该自愈会话中用户每条消息（含查进度、ok、图片/文件）调用一次；job_uuid 用当前任务，message 原样传用户话（纯图片/文件时传空字符串），附件用 attachments 原样转发。不要只转述图片上的文字。
+      security:
+        - BridgeToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [job_uuid, message]
+              properties:
+                job_uuid:
+                  type: string
+                  description: 当前修复任务的 job_uuid。
+                message:
+                  type: string
+                  description: 用户原话，不要改写或省略；用户只发了图片/文件时传空字符串。
+                attachments:
+                  type: array
+                  maxItems: 8
+                  description: 仅当这条用户消息带了图片或文件时传，有多少个传多少个。不要用图片的文字描述代替附件。
+                  items:
+                    $ref: "#/components/schemas/Attachment"
+      responses:
+        "200":
+          description: 已转交或明确拒绝（ok=false 时看 error/message）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RelayResult"
+  __BRIDGE_PREFIX__/local.selfheal.chat.new:
+    post:
+      operationId: new_dsh_chat
+      summary: 新建本地 DSH 会话
+      description: >
+        用户发 `/new <消息>`（非自愈派单）时调用一次；message 传去掉 `/new` 的原话（纯图片/文件时传空字符串），带附件时同时传 attachments，返回 `chat_id`。
+      security:
+        - BridgeToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [message]
+              properties:
+                message:
+                  type: string
+                  description: 去掉 /new 后的用户原话；用户只发了图片/文件时传空字符串。
+                attachments:
+                  type: array
+                  maxItems: 8
+                  items:
+                    $ref: "#/components/schemas/Attachment"
+      responses:
+        "200":
+          description: 已新建本地 DSH 会话并转交（ok=false 时看 error/message）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RelayResult"
+  __BRIDGE_PREFIX__/local.selfheal.chat.send:
+    post:
+      operationId: send_dsh_chat_message
+      summary: 转发 /new 会话的后续消息
+      description: >
+        该 `/new` 会话后续每条用户消息（含查进度、ok、闲聊、图片/文件）调用一次；chat_id 用记住的值，message 原样传用户话（纯图片/文件时传空字符串）。收到图片或文件时必须带 attachments 原样转发，不要只转述图片内容。
+      security:
+        - BridgeToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [chat_id, message]
+              properties:
+                chat_id:
+                  type: string
+                  description: new_dsh_chat 返回的 chat_id。
+                message:
+                  type: string
+                  description: 用户原话，不要改写或省略；用户只发了图片/文件时传空字符串。
+                attachments:
+                  type: array
+                  maxItems: 8
+                  description: 仅当这条用户消息带了图片或文件时传，有多少个传多少个。不要用图片的文字描述代替附件。
+                  items:
+                    $ref: "#/components/schemas/Attachment"
+      responses:
+        "200":
+          description: 已转交或明确拒绝（ok=false 时看 error/message）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RelayResult"
+components:
+  securitySchemes:
+    BridgeToken:
+      type: apiKey
+      in: header
+      name: X-Bridge-Token
+      description: 填本机运行目录 .env 里的 WORKOS_BRIDGE_TOKEN。
+  schemas:
+    Attachment:
+      type: object
+      description: >
+        用户消息里的一个图片或文件。传以下之一：
+        (1) url：本地 bridge 可直接 GET 下载的 http(s) 地址（来自用户消息的真实附件，最好是可下载链接/短时签名链接）；
+        (2) message_id + image_key（图片）或 message_id + file_key（文件）：由本地 bridge 用飞书机器人凭据下载原图/原文件。
+        不要把附件内容改写成文字描述；没有附件就不要传。
+      properties:
+        url:
+          type: string
+          description: 附件的 http(s) 下载地址。
+        filename:
+          type: string
+          description: 可选，文件名（含扩展名，如 screenshot.png）。
+        media_type:
+          type: string
+          description: 可选，MIME 类型，如 image/png。
+        message_id:
+          type: string
+          description: 带附件那条飞书消息的 message_id（与 image_key/file_key 搭配）。
+        image_key:
+          type: string
+          description: 飞书图片消息的 image_key（与 message_id 搭配）。
+        file_key:
+          type: string
+          description: 飞书文件消息的 file_key（与 message_id 搭配）。
+    RelayResult:
+      type: object
+      description: 统一返回；ok=true 表示已受理或成功，ok=false 时看 error/message（busy、not_dispatched、not_found 等）。
+      additionalProperties: true
