@@ -2,6 +2,15 @@
 
 影刀调度失败后，由本地 DSH Agent 自动排查、修复、用原入参验收并发布，结果发飞书。Agent 按 [`SKILL.md`](.agents/skills/yingdao-selfheal/SKILL.md) 执行。
 
+## 两种模式
+
+两种模式只是把失败任务交给本机 DSH Agent 的方式不同，**实际修复都在本机完成**：
+
+- **local_feishu（默认）**：用本机的 DSH 飞书插件直接触发本机 DSH Agent。部署最简单，不需要服务器、公网或桥接，适合单机使用。
+- **workos**：先私聊 WorkOS 机器人，由 WorkOS Agent 通过公网 bridge 转交给本机 DSH Agent。适合已经使用 WorkOS、希望通过 WorkOS 机器人对话和追问的场景，需要服务器、隧道等配置。
+
+默认用 `local_feishu`；要使用 `workos` 时按 [`WORKOS.md`](.agents/skills/yingdao-selfheal/setup/WORKOS.md) 配置。选择哪一种，在 `.env` 中设置。
+
 ## 本地飞书模式（local_feishu）流程
 
 默认模式，不需要公网服务器、反向隧道或 bridge。
@@ -30,6 +39,8 @@ Windows **设置 → 系统 → 电源和电池 → 屏幕和睡眠**：
 
 - 接通电源：从不
 - 使用电池：从不
+
+否则，watch.py会停摆
 
 ## 准备
 
