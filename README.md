@@ -48,7 +48,7 @@ Windows **设置 → 系统 → 电源和电池 → 屏幕和睡眠**：
 
 - Windows 10/11、**Python 3.11+**
 - 影刀客户端已登录**修复账号**
-- `xbot-cli 0.13.0`：`xbot-cli info --json` 能正常返回
+- [xbot-cli](https://github.com/wn0x00/xbot-cli) `0.13.0`：`xbot-cli info --json` 能正常返回
 - DSH Desktop，以及已打补丁的 `dsh-api-gateway`、`dsh-plugin-feishu-im`
 - 编辑 `%LOCALAPPDATA%\yingdao-selfheal\.env`，填写必要信息
 
