@@ -41,6 +41,8 @@ Windows **设置 → 系统 → 电源和电池 → 屏幕和睡眠**：
 
 首次部署和 DSH/插件升级后的补丁处理，按 [`INSTALL.md`](.agents/skills/yingdao-selfheal/setup/INSTALL.md) 操作。升级后先跑自检，不要直接硬套旧补丁。
 
+临时文件、截图统一放在 `_temp/`，不会提交到 Git。
+
 ## 更多
 
 - 安装、配置、排障：[`setup/INSTALL.md`](.agents/skills/yingdao-selfheal/setup/INSTALL.md)
