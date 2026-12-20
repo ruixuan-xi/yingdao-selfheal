@@ -13,7 +13,7 @@
 本地修复队列 repair_queue.jsonl
    │ 电脑空闲时派发
    ▼
-dispatch.py → 本地 DSH 飞书插件「影刀修复助手」新会话
+dispatch.py → 本地 DSH 飞书插件新会话
    ▼
 DSH Agent（按 SKILL.md）：xbot-cli 取证 → 最小修复 → 原入参验收 → 发布
    │
@@ -23,7 +23,7 @@ notify.py → 飞书最终通报 → watch.py --done → 处理下一条
 ```
 
 - `keepalive.py` 只常驻 `watch.py` 和 `authorize.py`，不启动 bridge 或隧道。
-- 轮询、派发、修复、通报都在本机完成，只需要本机的 DSH 飞书插件「影刀修复助手」在线。
+- 轮询、派发、修复、通报都在本机完成，只需要本机的 DSH 飞书插件在线。
 
 ## ⚠️ 先设置电源（必须）
 
