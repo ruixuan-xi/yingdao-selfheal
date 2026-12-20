@@ -30,6 +30,8 @@
 
 .NOTES
     本程序只调用本机已配置好的影刀「屏幕解锁」应用，不保存或输出密码。
+    只有 xbot-cli 正常退出且返回顶层 ok=true 时 unlockSucceeded 才为 true；
+    xbot-cli 的失败原因见 unlockTasks[].Error / ErrorCode / ErrorMessage 以及顶层 unlockError。
     依赖同目录的 Test-LockState.ps1 和本机 xbot-cli。
 #>
 [CmdletBinding()]
@@ -180,6 +182,18 @@ function Get-LockState {
     }
 }
 
+function Get-CliScalar {
+    param($Object, [string]$Path)
+    $cur = $Object
+    foreach ($part in $Path.Split('.')) {
+        if ($null -eq $cur) { return $null }
+        try { $cur = $cur.$part } catch { return $null }
+    }
+    if ($null -eq $cur) { return $null }
+    if ($cur -is [string] -or $cur -is [System.ValueType]) { return [string]$cur }
+    return $null
+}
+
 function Invoke-UnlockApp {
     param([int]$TaskTimeoutSeconds = 60)
 
@@ -204,27 +218,84 @@ function Invoke-UnlockApp {
     $waitMs = ($TaskTimeoutSeconds + 15) * 1000
     if (-not $p.WaitForExit($waitMs)) {
         try { $p.Kill() } catch { }
-        return [pscustomobject]@{ ExitCode = -1; TaskId = $null; Ok = $false; Status = 'timeout'; Detail = 'xbot-cli task run did not exit in time' }
+        $timeoutText = "xbot-cli task run 在 $($waitMs / 1000) 秒内未退出"
+        return [pscustomobject]@{ ExitCode = -1; TaskId = $null; Ok = $false; Status = 'timeout'; Success = $false; ErrorCode = 'TIMEOUT'; ErrorMessage = $timeoutText; ErrorHint = $null; Error = $timeoutText; Detail = 'xbot-cli task run did not exit in time' }
     }
     $stdout = $outTask.Result
     $stderr = $errTask.Result
 
+    # xbot-cli 成功时 JSON 走 stdout，失败信封（ok:false,error）走 stderr，两路都要解析。
     $obj = $null
-    try { $obj = $stdout.Trim() | ConvertFrom-Json } catch {
-        $a = $stdout.IndexOf('{'); $b = $stdout.LastIndexOf('}')
-        if ($a -ge 0 -and $b -gt $a) { try { $obj = $stdout.Substring($a, $b - $a + 1) | ConvertFrom-Json } catch { } }
+    foreach ($candidate in @($stdout, $stderr)) {
+        if ($null -ne $obj) { break }
+        if ([string]::IsNullOrWhiteSpace($candidate)) { continue }
+        $text = $candidate.Trim()
+        try { $obj = $text | ConvertFrom-Json; break } catch { }
+        $a = $text.IndexOf('{'); $b = $text.LastIndexOf('}')
+        if ($a -ge 0 -and $b -gt $a) { try { $obj = $text.Substring($a, $b - $a + 1) | ConvertFrom-Json; break } catch { } }
     }
 
     $taskId = $null; $ok = $null; $status = $null
+    $errorCode = $null; $errorMessage = $null; $errorHint = $null
     if ($obj) {
-        try { $taskId = [string]$obj.task_id } catch { }
-        try { $ok = [bool]$obj.ok } catch { }
-        try { $status = [string]$obj.data.status.statusName } catch { }
+        try { if ($null -ne $obj.ok) { $ok = [bool]$obj.ok } } catch { }
+
+        $taskId = Get-CliScalar $obj 'data.task_id'
+        if (-not $taskId) { $taskId = Get-CliScalar $obj 'task_id' }
+        if (-not $taskId) { $taskId = Get-CliScalar $obj 'data.task.taskId' }
+        if (-not $taskId) { $taskId = Get-CliScalar $obj 'data.taskId' }
+
+        $status = Get-CliScalar $obj 'data.task.statusName'
+        if (-not $status) { $status = Get-CliScalar $obj 'data.task.status.statusName' }
+        if (-not $status) { $status = Get-CliScalar $obj 'data.status.statusName' }
+        if (-not $status) { $status = Get-CliScalar $obj 'data.statusName' }
+        if (-not $status) { $status = Get-CliScalar $obj 'statusName' }
+
+        if ($ok -ne $true) {
+            # 顶层 error 是 CLI 的归类（如 RUN_FAILED / 运行失败）；真正的后端原因通常在 data.response。
+            $errorMessage = Get-CliScalar $obj 'error.message'
+            $errorCode = Get-CliScalar $obj 'error.code'
+            $errorHint = Get-CliScalar $obj 'error.hint'
+            if (-not $errorMessage) { $errorMessage = Get-CliScalar $obj 'data.error.message' }
+            if (-not $errorCode) { $errorCode = Get-CliScalar $obj 'data.error.code' }
+            if (-not $errorHint) { $errorHint = Get-CliScalar $obj 'data.error.hint' }
+            if (-not $errorMessage -and $obj.error -is [string]) { $errorMessage = [string]$obj.error }
+
+            $responseMessage = Get-CliScalar $obj 'data.response.message'
+            $responseApiCode = Get-CliScalar $obj 'data.response.apiCode'
+            if ($responseMessage) { $errorMessage = $responseMessage }
+            if ($responseApiCode) {
+                if ($responseApiCode -match '^\d+$') { $errorCode = "api_$responseApiCode" } else { $errorCode = $responseApiCode }
+            }
+            # 后端已给出原因时，顶层 CLI 的泛化排障 hint（例如“查任务日志”）不再适用。
+            if ($responseMessage -or $responseApiCode) { $errorHint = Get-CliScalar $obj 'data.response.hint' }
+            if (-not $errorMessage) { $errorMessage = Get-CliScalar $obj 'data.message' }
+        }
     }
+
+    # 只有 xbot-cli 正常退出、返回 JSON 且顶层 ok=true，才算「解锁任务真正成功」。
+    $success = ($p.ExitCode -eq 0 -and $ok -eq $true)
+
     $detail = ''
     if (-not $obj) { $detail = (($stdout + ' ' + $stderr).Trim() -replace '\s+', ' ') }
     if ($detail.Length -gt 400) { $detail = $detail.Substring(0, 400) }
-    return [pscustomobject]@{ ExitCode = $p.ExitCode; TaskId = $taskId; Ok = $ok; Status = $status; Detail = $detail }
+
+    $errorText = $null
+    if (-not $success) {
+        if ($errorMessage) {
+            $errorText = $errorMessage
+            if ($errorCode) { $errorText = "[$errorCode] $errorText" }
+        } elseif ($detail) {
+            $errorText = $detail
+        } else {
+            $errorText = "xbot-cli 退出码 $($p.ExitCode)，未返回可识别的错误信息"
+        }
+    }
+    return [pscustomobject]@{
+        ExitCode = $p.ExitCode; TaskId = $taskId; Ok = $ok; Status = $status; Success = $success
+        ErrorCode = $errorCode; ErrorMessage = $errorMessage; ErrorHint = $errorHint
+        Error = $errorText; Detail = $detail
+    }
 }
 
 if (-not (Test-Path -LiteralPath $script:LockScript)) {
@@ -243,8 +314,10 @@ $result = [ordered]@{
     lockNow        = 'Unknown'
     wakeRequested  = $false
     unlockAppRan   = $false
+    unlockSucceeded = $false
     unlockAttempts = 0
     unlockTasks    = @()
+    unlockError    = $null
     elapsedSeconds = 0
 }
 
@@ -292,6 +365,12 @@ try {
                 $taskTimeout = [int][Math]::Max(10, [Math]::Min(60, $remaining))
                 $task = Invoke-UnlockApp -TaskTimeoutSeconds $taskTimeout
                 $result.unlockTasks += $task
+                if ($task.Success) {
+                    $result.unlockSucceeded = $true
+                    $result.unlockError = $null
+                } elseif (-not $result.unlockSucceeded) {
+                    $result.unlockError = $task.Error
+                }
                 # 给系统一点时间应用解锁结果，再重新检查
                 Start-Sleep -Milliseconds ([Math]::Min(500, [Math]::Max(200, $PollMilliseconds)))
                 continue
@@ -302,13 +381,27 @@ try {
     }
 
     if ($result.ready) {
-        if ($result.unlockAppRan) {
-            $result.summary = '已调用「屏幕解锁」应用，屏幕已亮且未锁屏'
+        if ($result.unlockSucceeded) {
+            $result.summary = '已成功调用「屏幕解锁」应用，屏幕已亮且未锁屏'
+        } elseif ($result.unlockAppRan) {
+            $reason = [string]$result.unlockError
+            if (-not $reason) { $reason = '原因未知' }
+            if ($reason.Length -gt 300) { $reason = $reason.Substring(0, 300) + '…' }
+            $result.summary = "屏幕现已解锁，但「屏幕解锁」应用未成功：$reason"
         } else {
             $result.summary = '屏幕已亮且未锁屏，无需运行解锁应用'
         }
     } elseif (-not $result.summary) {
-        $result.summary = '屏幕未能进入“亮屏 + 未锁屏”状态（超时或失败）'
+        if ($result.unlockSucceeded) {
+            $result.summary = '「屏幕解锁」应用报告成功，但屏幕仍未进入“亮屏 + 未锁屏”状态'
+        } elseif ($result.unlockAttempts -gt 0) {
+            $reason = [string]$result.unlockError
+            if (-not $reason) { $reason = '原因未知' }
+            if ($reason.Length -gt 300) { $reason = $reason.Substring(0, 300) + '…' }
+            $result.summary = "屏幕未能解锁：「屏幕解锁」应用尝试 $($result.unlockAttempts) 次均未成功：$reason"
+        } else {
+            $result.summary = '屏幕未能进入“亮屏 + 未锁屏”状态（超时或失败）'
+        }
     }
 } catch {
     $result.summary = "执行异常: $($_.Exception.Message)"
@@ -325,9 +418,10 @@ if ($Json) {
 } else {
     Write-Output ("[{0}] {1}" -f $result.time, $result.summary)
     Write-Output ("  显示器: 之前 {0} -> 现在 {1}；锁屏: 之前 {2} -> 现在 {3}" -f $result.displayBefore, $result.displayNow, $result.lockBefore, $result.lockNow)
-    Write-Output ("  解锁应用: 运行={0}，调用次数={1}，耗时={2}s" -f $result.unlockAppRan, $result.unlockAttempts, $result.elapsedSeconds)
+    Write-Output ("  解锁应用: 尝试={0}，成功={1}，调用次数={2}，耗时={3}s" -f $result.unlockAppRan, $result.unlockSucceeded, $result.unlockAttempts, $result.elapsedSeconds)
     foreach ($t in $result.unlockTasks) {
         Write-Output ("  task: id={0} ok={1} status={2} exit={3}" -f $t.TaskId, $t.Ok, $t.Status, $t.ExitCode)
+        if ($t.Error) { Write-Output ("  失败原因: {0}" -f $t.Error) }
     }
 }
 
