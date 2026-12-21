@@ -51,12 +51,12 @@ dispatch.py → 飞书私聊本地机器人（/new 开新会话）
   xbot-cli 取证 → 最小修复
   → 原入参验收 → 发布
   ▼
-notify.py --stdin
+notify.py
   更新台账、发飞书群通知
   ▼
 本地飞书私聊：「💬 DSH 回复」
   ▼
-watch.py --done → 处理下一条
+watch.py 确认完成 → 处理下一条
 </pre>
 
 </td>
@@ -80,12 +80,12 @@ WorkOS Agent 调 submit_selfheal_job
   xbot-cli 取证 → 最小修复
   → 原入参验收 → 发布
   ▼
-notify.py --stdin --relay
+notify.py
   更新台账、发飞书群通知
   ▼
 WorkOS 飞书私聊：「💬 DSH 回复」
   ▼
-watch.py 检测到完成 → 释放 busy → 处理下一条
+watch.py 确认完成 → 处理下一条
 </pre>
 
 </td>
