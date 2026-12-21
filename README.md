@@ -44,7 +44,7 @@
 本地修复队列 repair_queue.jsonl
   │ 电脑空闲时派发
   ▼
-dispatch.py → 本地 DSH 飞书插件新会话
+dispatch.py → 飞书私聊本地机器人（/new 开新会话）
   ▼
 DSH Agent（按 SKILL.md）
   xbot-cli 取证 → 最小修复
@@ -69,7 +69,7 @@ watch.py --done → 处理下一条
 本地修复队列 repair_queue.jsonl
   │ 电脑空闲时派发
   ▼
-飞书私聊 WorkOS 机器人（/new 开新会话）
+dispatch.py → 飞书私聊 WorkOS 机器人（/new 开新会话）
   ▼
 WorkOS Agent 调 submit_selfheal_job
   ▼
