@@ -1,6 +1,6 @@
 # 影刀 RPA 自愈
 
-![1 台本地电脑，运维 N 台电脑](assets/selfheal-overview.png)
+![1 台本地电脑，运维 N 台电脑](assets/selfheal-overview-n.png)
 
 影刀调度失败后，由本地 DSH Agent 自动排查、修复、用原入参验收并发布，结果发飞书。Agent 按 [`SKILL.md`](.agents/skills/yingdao-selfheal/SKILL.md) 执行。
 
