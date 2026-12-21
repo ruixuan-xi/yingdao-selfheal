@@ -96,7 +96,7 @@ watch.py 确认完成 → 处理下一条
 
 ## ⚠️ 先设置电源（必须）
 
-Windows **设置 → 系统 → 电源和电池 → 屏幕和睡眠**：
+Windows 设置 → 系统 → 电源和电池 → 屏幕和睡眠：
 
 | 设置                               | 已接通电源 | 使用电池 |
 | ---------------------------------- | ---------- | -------- |
@@ -107,8 +107,8 @@ Windows **设置 → 系统 → 电源和电池 → 屏幕和睡眠**：
 
 ## 准备
 
-- Windows 10/11、**Python 3.11+**
-- 影刀客户端已登录**修复账号**
+- Windows 10/11、Python 3.11+
+- 影刀客户端已登录修复账号
 - 安装 xbot-cli `0.13.0`（需单独安装；本项目只包含使用说明）：`xbot-cli info --json` 能正常返回。项目地址：https://github.com/wn0x00/xbot-cli
 - DSH Desktop（DeepSeek Harness）：[https://www.deepseek.com/harness/](https://www.deepseek.com/harness/)，以及已打补丁的 `dsh-api-gateway`、`dsh-plugin-feishu-im`
 - 编辑 `%LOCALAPPDATA%\yingdao-selfheal\.env`，填写必要信息
