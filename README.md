@@ -51,8 +51,12 @@ DSH Agent（按 SKILL.md）
   → 原入参验收 → 发布
   │
   ▼
-notify.py → 更新台账、飞书最终通报
-  → watch.py --done → 处理下一条
+notify.py --stdin
+  更新台账、发飞书群通知
+  ▼
+本地飞书私聊：「💬 DSH 回复」
+  ▼
+watch.py --done → 处理下一条
 </pre>
 
 </td>
@@ -72,14 +76,16 @@ WorkOS Agent 调 submit_selfheal_job
 公网 rpa-bridge → 反向 SSH 隧道 → 本机 bridge
   ▼
 本机 DSH 新建会话
-  DSH Agent 按 SKILL.md 修复、验收
+  DSH Agent（按 SKILL.md）
+  xbot-cli 取证 → 最小修复
+  → 原入参验收 → 发布
   ▼
 notify.py --stdin --relay
   更新台账、发飞书群通知
   ▼
 WorkOS 飞书私聊：「💬 DSH 回复」
   ▼
-watch 检测到完成 → 释放 busy → 处理下一条
+watch.py 检测到完成 → 释放 busy → 处理下一条
 </pre>
 
 </td>
