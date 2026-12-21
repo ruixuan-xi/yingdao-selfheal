@@ -69,6 +69,7 @@ DEFAULT_POLL_SECONDS = 60
 POLL_OVERLAP_MIN = 10          # 每次往前多取 10 分钟，防边界漏单
 POLL_LOOKBACK_MIN = 120        # 首次启动 / 状态丢失时，回看 2 小时
 POLL_MAX_HOURS = 24            # 再怎么补也只看最近 24 小时（太老的不修）
+_WARNED_SKIP_NAMES: set[tuple[str, str, tuple[str, ...]]] = set()
 
 
 # 主动修之前，还要额外确认「刚刚没人刚启动任务」。
@@ -321,9 +322,16 @@ def poll_scheduler_failures(interval_seconds: int = DEFAULT_POLL_SECONDS) -> dic
     # 跳过名单必须在这里先过滤：不入队、不写报错台账 outbox、不产生开单行。
     # 之前是在 watch.tick 取出队列后才标 skipped，那时已经入队并写过台账了。
     ignored = load_skipped_apps()
-    ignored_jobs = [j for j in picked if str(j.get("robotName") or "").strip() in ignored]
+    collisions = ignored.legacy_name_collisions(
+        (j.get("robotName"), j.get("robotUuid")) for j in jobs)
+    for name, ids in collisions.items():
+        if ("skip-legacy-name", name, ids) not in _WARNED_SKIP_NAMES:
+            _WARNED_SKIP_NAMES.add(("skip-legacy-name", name, ids))
+            print(f"  ! 跳过名单旧式名称「{name}」对应多个应用 ID：{', '.join(ids)}；"
+                  f"同名应用都会被跳过。建议改成「{name} | <robotUuid>」", flush=True)
+    ignored_jobs = [j for j in picked if ignored.matches(j.get("robotName"), j.get("robotUuid"))]
     if ignored:
-        picked = [j for j in picked if str(j.get("robotName") or "").strip() not in ignored]
+        picked = [j for j in picked if not ignored.matches(j.get("robotName"), j.get("robotUuid"))]
     events = []
     for j in picked:
         events.append({
@@ -452,7 +460,8 @@ def tick(dry: bool = False, verbose: bool = False,
         return {"did": "idle", "pending": 0, "poll": polled}
 
     # 先清掉过期的，别让它们一直占着队头
-    # 跳过名单在用户运行目录（SKIP_APPS_FILE，一行一个应用名，可 # 注释）。
+    # 跳过名单在用户运行目录（SKIP_APPS_FILE，一行一个“应用名 | robotUuid”，
+    # 或兼容旧写法的应用名；可 # 注释）。
     # 新报错在轮询入口就过滤掉（不入队、不写台账）；这里兜底之前已经排进队列的：
     # 标 skipped 清出队头，但不把“已跳过”再写回台账。
     ignored_apps = load_skipped_apps()
@@ -480,7 +489,7 @@ def tick(dry: bool = False, verbose: bool = False,
                            note="日志里定位不到应用名，无法确定修哪个应用")
             print(f"  × 跳过（应用名未知）：{(ev.get('error') or '')[:50]}", flush=True)
             continue
-        if (ev.get("robot_name") or "").strip() in ignored_apps:
+        if ignored_apps.matches(ev.get("robot_name"), ev.get("robot_uuid")):
             dlq.set_status(ev["key"], "skipped",
                            note="应用在忽略名单中（用户指定跳过，不修）",
                            mark_ledger=False)

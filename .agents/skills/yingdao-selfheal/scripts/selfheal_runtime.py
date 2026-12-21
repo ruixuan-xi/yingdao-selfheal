@@ -14,6 +14,8 @@ import re
 import shutil
 import threading
 import time
+from collections.abc import Iterable
+from dataclasses import dataclass
 from pathlib import Path
 
 
@@ -42,13 +44,71 @@ UPLOAD_ARCHIVE_DIR = RUNTIME_HOME / "uploads"
 JOB_TMP_DIR = STATE_DIR / "job_tmp"
 
 
-def load_skipped_apps() -> set[str]:
-    """读取用户维护的跳过名单（一行一个应用名，# 开头为注释；每次调用都重读）。"""
+def _clean_app_id(value: object) -> str:
+    """规范化应用 ID；兼容从文档复制时自带尖括号的写法。"""
+    text = str(value or "").strip()
+    if len(text) >= 2 and text[0] == "<" and text[-1] == ">":
+        text = text[1:-1].strip()
+    return text
+
+
+@dataclass(frozen=True)
+class SkippedApps:
+    """已解析的跳过规则。
+
+    ``names`` 是兼容旧写法的应用名，会命中所有同名应用；``app_ids`` 是
+    ``应用名 | robotUuid`` 写法的应用 ID，只按 ID 精确匹配，名称仅用于阅读。
+    """
+
+    names: frozenset[str] = frozenset()
+    app_ids: frozenset[str] = frozenset()
+
+    def __bool__(self) -> bool:
+        return bool(self.names or self.app_ids)
+
+    def matches(self, name: object = "", app_id: object = "") -> bool:
+        clean_name = str(name or "").strip()
+        clean_id = _clean_app_id(app_id)
+        return bool((clean_name and clean_name in self.names)
+                    or (clean_id and clean_id in self.app_ids))
+
+    def legacy_name_collisions(self, apps: Iterable[tuple[object, object]]) -> dict[str, tuple[str, ...]]:
+        """返回旧式“只写名称”规则命中的重名应用：name -> 多个不同 app_id。"""
+        ids_by_name: dict[str, set[str]] = {}
+        for name, app_id in apps:
+            clean_name = str(name or "").strip()
+            clean_id = _clean_app_id(app_id)
+            if clean_name and clean_id and clean_name in self.names:
+                ids_by_name.setdefault(clean_name, set()).add(clean_id)
+        return {name: tuple(sorted(ids)) for name, ids in ids_by_name.items() if len(ids) > 1}
+
+
+def load_skipped_apps() -> SkippedApps:
+    """读取用户维护的跳过名单（每次调用都重读）。
+
+    每行格式：
+    - ``应用名 | robotUuid``：推荐写法，按右边的应用 ID 精确匹配，左边名称仅用于阅读；
+    - 旧写法只写应用名：继续兼容，按名称匹配（企业内重名时会命中多个应用）。
+    # 开头为注释，空行忽略。
+    """
     try:
         lines = SKIP_APPS_FILE.read_text(encoding="utf-8-sig").splitlines()
-        return {ln.strip() for ln in lines if ln.strip() and not ln.lstrip().startswith("#")}
     except OSError:
-        return set()
+        return SkippedApps()
+    names: set[str] = set()
+    app_ids: set[str] = set()
+    for raw in lines:
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if "|" in line:
+            _label, raw_id = line.rsplit("|", 1)
+            app_id = _clean_app_id(raw_id)
+            if app_id:
+                app_ids.add(app_id)
+            continue
+        names.add(line)
+    return SkippedApps(frozenset(names), frozenset(app_ids))
 
 
 def job_temp_dir(job_uuid: str) -> Path:

@@ -102,6 +102,8 @@ python .agents\skills\yingdao-selfheal\scripts\install.py
 > `.env` 含真实凭据：不要提交、不要打包、不要发到群里。模板只有空值和占位说明。
 > `templates\.env.example` 可以交给客户作为配置文档；真实填写只在他的运行目录进行。
 
+> 跳过名单在运行目录的 `skip_apps.txt`。推荐每行写成 `应用名 | robotUuid`：只按应用 ID 精确匹配，名称仅用于查看；旧版只写应用名的写法仍兼容，但企业内出现同名应用时会同时跳过同名应用并给出警告。改完即时生效，无需重启 `watch`。
+
 ### 3.3 初始化/同步 RPA 工作区（必做）
 
 新建或换电脑时，先在 `.env` 填好 `RPA_WORKSPACE_PATH`（也可以命令行传 `--path`），然后运行：

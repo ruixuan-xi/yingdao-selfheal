@@ -600,7 +600,7 @@ def flush_outbox(limit: int = 200) -> dict:
         try:
             row = json.loads(ln).get("row")
             if isinstance(row, list) and len(row) == len(HEADERS):
-                if str(row[3] or "").strip() in ignored_apps:
+                if ignored_apps.matches(row[3], row[7]):
                     ignored_rows += 1
                     continue
                 rows.append(row)
@@ -676,7 +676,7 @@ def sync_pending_sessions(limit: int = 20) -> dict:
     ignored_apps = load_skipped_apps()
     pend = [(jid, j) for jid, j in jobs.items()
             if isinstance(j, dict) and j.get("session_id") and not j.get("session_sheet_synced")
-            and str(j.get("app") or "").strip() not in ignored_apps]
+            and not ignored_apps.matches(j.get("app"), j.get("app_id"))]
     if not pend:
         return {"ok": True, "written": 0, "pending": 0}
     cfg = load_sheet_config()
@@ -719,7 +719,7 @@ def sync_pending_sessions(limit: int = 20) -> dict:
         save_ledger(led)
     pending = sum(1 for _jid, j in (led.get("jobs") or {}).items()
                   if isinstance(j, dict) and j.get("session_id") and not j.get("session_sheet_synced")
-                  and str(j.get("app") or "").strip() not in ignored_apps)
+                  and not ignored_apps.matches(j.get("app"), j.get("app_id")))
     return {"ok": not error, "written": written, "pending": pending, "rows": written_rows,
             "error": error or None}
 
@@ -815,7 +815,7 @@ def sync_pending_reports(limit: int = 20) -> dict:
     ignored_apps = load_skipped_apps()
     pend = [(jid, j) for jid, j in jobs.items()
             if isinstance(j, dict) and j.get("repair_status") and not j.get("repair_sheet_synced")
-            and str(j.get("app") or "").strip() not in ignored_apps]
+            and not ignored_apps.matches(j.get("app"), j.get("app_id"))]
     if not pend:
         return {"ok": True, "written": 0, "pending": 0}
     cfg = load_sheet_config()
@@ -862,7 +862,7 @@ def sync_pending_reports(limit: int = 20) -> dict:
         save_ledger(led)
     pending = sum(1 for _jid, j in (led.get("jobs") or {}).items()
                   if isinstance(j, dict) and j.get("repair_status") and not j.get("repair_sheet_synced")
-                  and str(j.get("app") or "").strip() not in ignored_apps)
+                  and not ignored_apps.matches(j.get("app"), j.get("app_id")))
     return {"ok": not error, "written": written, "pending": pending, "rows": written_rows,
             "error": error or None}
 

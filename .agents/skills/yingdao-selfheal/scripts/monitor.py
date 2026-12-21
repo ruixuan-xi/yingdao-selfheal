@@ -267,9 +267,13 @@ def run(day: datetime, notify: bool) -> int:
         return 2
 
     ignored_apps = load_skipped_apps()
-    ignored_jobs = [j for j in jobs if str(j.get("robotName") or "").strip() in ignored_apps]
+    for name, ids in ignored_apps.legacy_name_collisions(
+            (j.get("robotName"), j.get("robotUuid")) for j in jobs).items():
+        print(f"  ! 跳过名单旧式名称「{name}」对应多个应用 ID：{', '.join(ids)}；"
+              f"同名应用都会被跳过。建议改成「{name} | <robotUuid>」", flush=True)
+    ignored_jobs = [j for j in jobs if ignored_apps.matches(j.get("robotName"), j.get("robotUuid"))]
     if ignored_jobs:
-        jobs = [j for j in jobs if str(j.get("robotName") or "").strip() not in ignored_apps]
+        jobs = [j for j in jobs if not ignored_apps.matches(j.get("robotName"), j.get("robotUuid"))]
     items = group_jobs(jobs)
     for it in items:
         it["source"] = "调度"

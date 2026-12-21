@@ -127,7 +127,8 @@ def enqueue(events: list[dict]) -> dict:
                 rows.append(error_ledger.make_row(info, "", True, "有报错 → 已入队"))
                 ledger.setdefault("jobs", {})[info.get("job_uuid") or key] = {
                     "seq": seq, "day": day, "signature": sig, "key": key, "queued": True,
-                    "app": info.get("app") or "", "flow": info.get("flow") or "",
+                    "app": info.get("app") or "", "app_id": info.get("app_id") or "",
+                    "flow": info.get("flow") or "",
                     "line": info.get("line"), "detail": info.get("detail") or "",
                 }
                 seq += 1
