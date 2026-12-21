@@ -69,7 +69,17 @@ DEFAULT_POLL_SECONDS = 60
 POLL_OVERLAP_MIN = 10          # 每次往前多取 10 分钟，防边界漏单
 POLL_LOOKBACK_MIN = 120        # 首次启动 / 状态丢失时，回看 2 小时
 POLL_MAX_HOURS = 24            # 再怎么补也只看最近 24 小时（太老的不修）
-_WARNED_SKIP_NAMES: set[tuple[str, str, tuple[str, ...]]] = set()
+_WARNED_SKIP_RULES: set[tuple[str, ...]] = set()
+
+
+def _warn_invalid_skip_rules(rules) -> None:
+    """提示不再兼容的纯应用名等无效跳过规则（同一进程内同样内容只提示一次）。"""
+    if not rules.invalid_lines or rules.invalid_lines in _WARNED_SKIP_RULES:
+        return
+    _WARNED_SKIP_RULES.add(rules.invalid_lines)
+    preview = "；".join(rules.invalid_lines[:3])
+    print(f"  ! 跳过名单有 {len(rules.invalid_lines)} 行格式无效（只写应用名不再支持）："
+          f"{preview}；请改用「应用名 | robotUuid」", flush=True)
 
 
 # 主动修之前，还要额外确认「刚刚没人刚启动任务」。
@@ -322,16 +332,10 @@ def poll_scheduler_failures(interval_seconds: int = DEFAULT_POLL_SECONDS) -> dic
     # 跳过名单必须在这里先过滤：不入队、不写报错台账 outbox、不产生开单行。
     # 之前是在 watch.tick 取出队列后才标 skipped，那时已经入队并写过台账了。
     ignored = load_skipped_apps()
-    collisions = ignored.legacy_name_collisions(
-        (j.get("robotName"), j.get("robotUuid")) for j in jobs)
-    for name, ids in collisions.items():
-        if ("skip-legacy-name", name, ids) not in _WARNED_SKIP_NAMES:
-            _WARNED_SKIP_NAMES.add(("skip-legacy-name", name, ids))
-            print(f"  ! 跳过名单旧式名称「{name}」对应多个应用 ID：{', '.join(ids)}；"
-                  f"同名应用都会被跳过。建议改成「{name} | <robotUuid>」", flush=True)
-    ignored_jobs = [j for j in picked if ignored.matches(j.get("robotName"), j.get("robotUuid"))]
+    _warn_invalid_skip_rules(ignored)
+    ignored_jobs = [j for j in picked if ignored.matches(j.get("robotUuid"))]
     if ignored:
-        picked = [j for j in picked if not ignored.matches(j.get("robotName"), j.get("robotUuid"))]
+        picked = [j for j in picked if not ignored.matches(j.get("robotUuid"))]
     events = []
     for j in picked:
         events.append({
@@ -465,6 +469,7 @@ def tick(dry: bool = False, verbose: bool = False,
     # 新报错在轮询入口就过滤掉（不入队、不写台账）；这里兜底之前已经排进队列的：
     # 标 skipped 清出队头，但不把“已跳过”再写回台账。
     ignored_apps = load_skipped_apps()
+    _warn_invalid_skip_rules(ignored_apps)
 
     live = []
     for ev in items:
@@ -489,7 +494,7 @@ def tick(dry: bool = False, verbose: bool = False,
                            note="日志里定位不到应用名，无法确定修哪个应用")
             print(f"  × 跳过（应用名未知）：{(ev.get('error') or '')[:50]}", flush=True)
             continue
-        if ignored_apps.matches(ev.get("robot_name"), ev.get("robot_uuid")):
+        if ignored_apps.matches(ev.get("robot_uuid")):
             dlq.set_status(ev["key"], "skipped",
                            note="应用在忽略名单中（用户指定跳过，不修）",
                            mark_ledger=False)

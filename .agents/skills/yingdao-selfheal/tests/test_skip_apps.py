@@ -19,7 +19,8 @@ def main() -> int:
             "PYTHONUTF8": "1",
         })
         rt = Path(tmp)
-        (rt / "skip_apps.txt").write_text("# 跳过名单\n跳过的应用\n\n", encoding="utf-8-sig")
+        (rt / "skip_apps.txt").write_text(
+            "# 跳过名单\n跳过的应用 | app-eeeeeeee\n\n", encoding="utf-8-sig")
         sys.path.insert(0, str(SCRIPTS))
         import dlq
         import error_ledger
@@ -61,7 +62,7 @@ def main() -> int:
 
         # 即使跳过是在 outbox 落盘之后才设置的：flush 时也必须丢弃该应用的行，不写进飞书表格。
         info = {"day": "2026-12-18", "time": now, "app": "跳过的应用", "account": "bot@example.com",
-                "job_uuid": "eeeeeeee-late-row", "app_id": "app-late", "flow": "主流程",
+                "job_uuid": "eeeeeeee-late-row", "app_id": "app-eeeeeeee", "flow": "主流程",
                 "line": 1, "detail": "late"}
         error_ledger.add_outbox([error_ledger.make_row(info, 99, True, "不应写入")])
         fr = error_ledger.flush_outbox()
