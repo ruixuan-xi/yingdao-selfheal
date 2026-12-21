@@ -46,10 +46,10 @@
   ▼
 dispatch.py → 飞书私聊本地机器人（/new 开新会话）
   ▼
-DSH Agent（按 SKILL.md）
+本机 DSH 新建会话
+  DSH Agent（按 SKILL.md）
   xbot-cli 取证 → 最小修复
   → 原入参验收 → 发布
-  │
   ▼
 notify.py --stdin
   更新台账、发飞书群通知
