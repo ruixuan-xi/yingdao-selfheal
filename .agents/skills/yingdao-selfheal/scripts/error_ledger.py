@@ -5,7 +5,8 @@
 - 每条新的报错都会写一行到 ``state/error_sheet_outbox.jsonl``；
   ``watch.py`` 的每一轮 tick 调用 ``flush_outbox()``，用 lark-cli 批量追加到
   飞书在线表格。轮询入队只做本地追加，不会被表格网络调用拖慢。
-- 表格定位（URL / token / sheet_id）存 ``state/error_sheet.json``。
+- 表格定位优先读运行目录 ``.env`` 公共区的 ``FEISHU_LEDGER_*`` 变量；旧版
+  ``state/error_sheet.json`` 仅作兼容兜底（.env 配了台账时不再混用旧文件）。
 
 只写台账/表格，不碰自愈应用工程文件。
 """
@@ -24,7 +25,7 @@ from datetime import datetime
 from pathlib import Path
 
 BASE = Path(__file__).resolve().parent
-from selfheal_runtime import STATE_DIR, LOGS_DIR, load_skipped_apps, file_lock  # noqa: E402
+from selfheal_runtime import STATE_DIR, LOGS_DIR, load_skipped_apps, file_lock, ENV_FILE  # noqa: E402
 STATE = STATE_DIR
 LEDGER = STATE / "error_ledger.json"
 SHEET_CONFIG = STATE / "error_sheet.json"
@@ -117,7 +118,61 @@ def save_ledger(data: dict) -> None:
     _write_json(LEDGER, data)
 
 
+def _ledger_url_parts(url: str) -> tuple[str, str]:
+    """从飞书表格 URL 解析 spreadsheet_token 和 sheet_id（取不出来就返回空串）。"""
+    try:
+        from urllib.parse import parse_qs, urlparse
+        parsed = urlparse(str(url or "").strip())
+        segments = [part for part in parsed.path.split("/") if part]
+        try:
+            idx = segments.index("sheets")
+            token = segments[idx + 1] if idx + 1 < len(segments) else ""
+        except ValueError:
+            token = ""
+        sheet_values = parse_qs(parsed.query).get("sheet") or []
+        return token, (sheet_values[0] if sheet_values else "")
+    except Exception:  # noqa: BLE001
+        return "", ""
+
+
+def _ledger_env_config() -> dict:
+    """读 .env 公共区的 FEISHU_LEDGER_*。
+
+    只要填了 FEISHU_LEDGER_URL（形如 /sheets/<token>?sheet=<sheet_id>）
+    或 FEISHU_LEDGER_SPREADSHEET_TOKEN，就启用 .env 配置并整体以此为准，
+    不把旧 state/error_sheet.json 的 sheet_id 等混进来。URL 填错时会得到
+    空 token（由调用方报配置错误），不会静默回退到旧表。
+    """
+    try:
+        from selfheal import load_env
+        env = load_env(ENV_FILE)
+    except Exception:  # noqa: BLE001
+        return {}
+    token = str(env.get("FEISHU_LEDGER_SPREADSHEET_TOKEN") or "").strip()
+    sheet_id = str(env.get("FEISHU_LEDGER_SHEET_ID") or "").strip()
+    url = str(env.get("FEISHU_LEDGER_URL") or "").strip()
+    if url:
+        url_token, url_sheet_id = _ledger_url_parts(url)
+        if not token:
+            token = url_token
+        if not sheet_id:
+            sheet_id = url_sheet_id
+    if not url and not token:
+        return {}
+    return {
+        "spreadsheet_token": token,
+        "sheet_id": sheet_id,
+        "sheet_name": str(env.get("FEISHU_LEDGER_SHEET_NAME") or SHEET_NAME).strip() or SHEET_NAME,
+        "lark_profile": str(env.get("FEISHU_LEDGER_LARK_PROFILE") or "rpa-selfheal").strip() or "rpa-selfheal",
+        "lark_identity": str(env.get("FEISHU_LEDGER_LARK_IDENTITY") or "user").strip() or "user",
+    }
+
+
 def load_sheet_config() -> dict:
+    """报错台账配置：优先 .env 公共区 ENV 变量，兼容旧 state/error_sheet.json。"""
+    env_cfg = _ledger_env_config()
+    if env_cfg:
+        return env_cfg
     return _load_json(SHEET_CONFIG, {})
 
 
@@ -417,7 +472,21 @@ def append_rows_to_sheet(rows: list[list]) -> tuple[bool, dict]:
     token = str(cfg.get("spreadsheet_token") or "").strip()
     if not token:
         return False, {"error": "未配置飞书台账：state/error_sheet.json 缺 spreadsheet_token"}
-    sheet_name = cfg.get("sheet_name") or SHEET_NAME
+    sheet_name = str(cfg.get("sheet_name") or SHEET_NAME).strip()
+    sheet_id = str(cfg.get("sheet_id") or "").strip()
+    if sheet_id:
+        # +table-put 只能按子表名定位（且不存在的名字会被新建）；有 sheet_id 时
+        # 先从 workbook-info 查出这个 id 当前的真实名字，子表改名后也照写不误。
+        ok, info = _run_lark(["sheets", "+workbook-info", "--spreadsheet-token", token])
+        if not ok:
+            return False, {"step": "workbook-info", "detail": info}
+        sheets = (info.get("data") or {}).get("sheets") or []
+        target = next((s for s in sheets if str(s.get("sheet_id") or "") == sheet_id), None)
+        if target is None:
+            return False, {"error": "workbook-info 未找到报错记录子表", "sheet_id": sheet_id}
+        sheet_name = str(target.get("sheet_name") or "").strip()
+        if not sheet_name:
+            return False, {"error": "workbook-info 返回的子表缺少 sheet_name", "sheet_id": sheet_id}
     payload = {
         "sheets": [{
             "name": sheet_name,

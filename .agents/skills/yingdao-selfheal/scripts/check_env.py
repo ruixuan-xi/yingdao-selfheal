@@ -204,6 +204,28 @@ def check_workspace(vals: dict) -> None:
         add(BAD, "DSH 工作区绑定", f"无法校验 DSH 工作区路径：{type(exc).__name__}: {exc}")
 
 
+def check_ledger() -> None:
+    """检查报错台账配置：.env 公共区 FEISHU_LEDGER_*，或旧 state/error_sheet.json。"""
+    try:
+        import error_ledger
+        cfg = error_ledger.load_sheet_config()
+    except Exception as e:  # noqa: BLE001
+        add(BAD, "报错台账", f"读取配置失败：{type(e).__name__}: {e}")
+        return
+    token = str(cfg.get("spreadsheet_token") or "").strip()
+    if not token:
+        add(BAD, "报错台账",
+            "未配置：在 .env【公共】填 FEISHU_LEDGER_URL，或填 "
+            "FEISHU_LEDGER_SPREADSHEET_TOKEN + FEISHU_LEDGER_SHEET_ID"
+            "（表格 URL 的 /sheets/<token>?sheet=<sheet_id>）")
+        return
+    sheet_id = str(cfg.get("sheet_id") or "").strip()
+    profile = str(cfg.get("lark_profile") or "rpa-selfheal").strip()
+    identity = str(cfg.get("lark_identity") or "user").strip()
+    target = sheet_id or str(cfg.get("sheet_name") or error_ledger.SHEET_NAME).strip()
+    add(OK, "报错台账", f"表格 {token[:6]}…，子表 {target}，授权 {profile}/{identity}")
+
+
 def check_api(vals: dict) -> None:
     """能拉到数据才算真的通 —— 凭据错了会在这一步暴露。
 
@@ -360,6 +382,7 @@ def main() -> int:
     check_watch()
     check_screen_unlock(vals)
     check_dispatch(vals)
+    check_ledger()
 
     bad = 0
     for level, item, note in results:

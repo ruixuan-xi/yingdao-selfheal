@@ -83,6 +83,7 @@ python .agents\skills\yingdao-selfheal\scripts\install.py
 - `REPAIR_ACCOUNT`：本机登录、负责改应用/发布的修复账号。
 - 自动派发默认开启（一般不用配 `AUTO_DISPATCH`；要临时只入队不派发，可在 `.env` 加 `AUTO_DISPATCH=0`）。必填自己的 `DSH_API_KEY` 和 `RPA_WORKSPACE_PATH`（自己的 RPA 工作区绝对路径）；`DSH_WORKSPACE_ID` 不要手填，下一步脚本会按路径自动生成并写回。
 - `SCREEN_UNLOCK_YINGDAO_APP_UUID`：锁屏自动解锁用的影刀应用「屏幕解锁」UUID（每个同事填自己账号下已发布的那个应用，不要抄别人的）。只有确认有报错并真正派发一次修复前才检查屏幕：正常亮屏且未锁屏走毫秒级的快速探测（前台进程 + 显示器电源状态），直接放行、不启动 PowerShell；只有探测到锁屏/灭屏/无法确定时才调用 `.agents/skills/yingdao-selfheal/scripts/Ensure-ScreenReady.ps1` 解锁并复检。留空时若锁屏则明确报错、不自动解锁（未锁屏仍可正常修复）。
+- `FEISHU_LEDGER_URL`：报错台账的飞书在线表格 URL（公共必填，粘贴带 `?sheet=` 的完整地址即可）。脚本会按 URL 里的 `sheet_id` 定位子表，**子表不必叫「报错记录」**；授权默认 `rpa-selfheal` / `user`，无需配置。其余 `FEISHU_LEDGER_*` 只是可选覆盖（例如 URL 没带 `?sheet=` 时才需要填 `FEISHU_LEDGER_SHEET_NAME`）。它优先于旧版 `state/error_sheet.json`。
 
 **方式 A：本地飞书插件**（`DISPATCH_BACKEND=local_feishu`，默认）：
 
