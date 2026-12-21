@@ -51,7 +51,7 @@ DSH Agent（按 SKILL.md）
   → 原入参验收 → 发布
   │
   ▼
-notify.py → 飞书最终通报
+notify.py → 更新台账、飞书最终通报
   → watch.py --done → 处理下一条
 </pre>
 
